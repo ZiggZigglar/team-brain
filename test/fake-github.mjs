@@ -1,6 +1,11 @@
+import { createHash } from 'node:crypto';
+
 // A fake GitHub REST API for MCP handler tests. Injected as ctx.github.fetch; never touches the network.
-export function fakeGithub({ owner = 'bluebird', mainRepo = 'brain', inboxRepo = 'brain-inbox', branch = 'main', files = {}, commits = [] } = {}) {
+export function fakeGithub({ owner = 'bluebird', mainRepo = 'brain', inboxRepo = 'brain-inbox', branch = 'main', files = {}, commits = [], truncated = false } = {}) {
+  // A file value is text, or { symlink: 'target' } for a symlink.
   const main = new Map(Object.entries(files));
+  const text = (v) => (typeof v === 'string' ? v : v.symlink);
+  const shaOf = (v) => createHash('sha1').update(text(v)).digest('hex');
   const inbox = new Map();
   const calls = [];
   const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -24,10 +29,20 @@ export function fakeGithub({ owner = 'bluebird', mainRepo = 'brain', inboxRepo =
         calls.at(-1).parsed = b;
         return json(201, { content: { path } });
       }
-      return store.has(path) ? new Response(store.get(path), { status: 200 }) : json(404, {});
+      if (!store.has(path)) return json(404, {});
+      const v = store.get(path);
+      const accept = headers.Accept ?? '';
+      if (accept.includes('raw')) return new Response(text(v), { status: 200 });
+      if (typeof v !== 'string') return json(200, { type: 'symlink', target: v.symlink });
+      return json(200, { type: 'file', encoding: 'base64', content: Buffer.from(v).toString('base64') });
     }
     if (rest.startsWith('git/trees/') && repo === mainRepo) {
-      return json(200, { truncated: false, tree: [...store.keys()].map((p) => ({ path: p, type: 'blob' })) });
+      return json(200, { truncated, tree: [...store].map(([p, v]) => ({ path: p, type: 'blob', sha: shaOf(v), mode: typeof v === 'string' ? '100644' : '120000' })) });
+    }
+    const bm = /^git\/blobs\/(.+)$/.exec(rest);
+    if (bm && repo === mainRepo) {
+      const hit = [...store.values()].find((v) => shaOf(v) === bm[1]);
+      return hit === undefined ? json(404, {}) : new Response(text(hit), { status: 200 });
     }
     if (rest === 'commits') {
       const since = u.searchParams.get('since');

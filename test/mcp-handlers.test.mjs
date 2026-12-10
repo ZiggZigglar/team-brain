@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { addToInbox, search, readNote, whatsNew, MAX_TEXT_LENGTH } from '../mcp/src/handlers.ts';
 import { parseInboxItem } from '../mcp/src/inbox.mjs';
+import { readableDepartments } from '../mcp/src/access.ts';
 import { fakeGithub, makeCtx, CONFIG } from './fake-github.mjs';
 import { differing } from '../scripts/sync-scanner.mjs';
 
@@ -191,4 +192,47 @@ test('no em dashes in the mcp sources', () => {
   for (const f of ['handlers.ts', 'access.ts', 'github.ts', 'sdk-adapter.ts', 'instructions.md']) {
     assert.ok(!readFileSync(new URL(`../mcp/src/${f}`, import.meta.url), 'utf8').includes('\u2014'), f);
   }
+});
+
+test('whats_new hides the message when a restricted non-markdown file was touched', async () => {
+  const cs = [{ sha: 'm1', date: '2026-12-09T10:00:00Z', message: 'Refresh finance export and company page', files: ['company/about.md', 'departments/finance/data.csv'] },
+    { sha: 'm2', date: '2026-12-08T10:00:00Z', message: 'Big sweep', files: ['company/about.md', ...Array.from({ length: 299 }, (_, i) => `tools/t${i}.txt`)] }];
+  const fake = fakeGithub({ files: notes, commits: cs });
+  const r = await whatsNew({}, makeCtx(fake, { config: restricted, user: { groups: ['g-sales'] } }));
+  assert.equal(r.lines.length, 2);
+  for (const l of r.lines) { assert.ok(l.includes('Notes updated'), l); assert.ok(!l.includes('finance') && !l.includes('Refresh') && !l.includes('Big sweep'), l); }
+});
+
+test('group ids like "constructor" do not break access checks', () => {
+  const ctx = makeCtx(fakeGithub(), { config: restricted, user: { groups: ['constructor', '__proto__', 'toString', 'g-sales'] } });
+  assert.deepEqual([...readableDepartments(ctx.config, ctx.user.groups)], ['sales']);
+});
+
+test('symlinks are skipped by search and refused by read_note', async () => {
+  const fake = fakeGithub({ files: { ...notes, 'company/link.md': { symlink: '../departments/finance/budget.md' } } });
+  const ctx = makeCtx(fake);
+  const r = await search({ query: 'budget' }, ctx);
+  assert.ok(!r.results.some((x) => x.path === 'company/link.md'));
+  assert.equal((await readNote({ path: 'company/link.md' }, ctx)).ok, false);
+});
+
+test('search says when the GitHub tree is truncated', async () => {
+  const r = await search({ query: 'pallet' }, makeCtx(fakeGithub({ files: notes, truncated: true })));
+  assert.equal(r.ok, true);
+  assert.match(r.message, /cut short/);
+});
+
+test('search caches note text by blob sha', async () => {
+  const files = { 'company/cache-test.md': 'The zebra warehouse opens at six.\n' };
+  const fake = fakeGithub({ files });
+  const blobs = () => fake.calls.filter((c) => c.path.includes('/git/blobs/')).length;
+  const ctx = makeCtx(fake);
+  assert.equal((await search({ query: 'zebra' }, ctx)).results.length, 1);
+  assert.equal(blobs(), 1);
+  assert.equal((await search({ query: 'zebra warehouse' }, ctx)).results.length, 1);
+  assert.equal(blobs(), 1);
+  fake.main.set('company/cache-test.md', 'The zebra warehouse now opens at seven.\n');
+  const r = await search({ query: 'zebra' }, ctx);
+  assert.match(r.results[0].snippets[0], /seven/);
+  assert.equal(blobs(), 2);
 });

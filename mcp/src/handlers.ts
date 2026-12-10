@@ -5,7 +5,7 @@ import { scan } from './scanner.mjs';
 import { formatInboxItem, inboxPath } from './inbox.mjs';
 import { canReadPath, normalizeNotePath, readableDepartments, departmentOf } from './access.ts';
 import type { AccessConfig } from './access.ts';
-import { createFile, getFileText, listFiles, listCommitsSince, commitFiles, GithubError } from './github.ts';
+import { createFile, getFileText, getBlobText, listFiles, listCommitsSince, commitFiles, GithubError } from './github.ts';
 import type { GithubCtx } from './github.ts';
 import { randomBytes } from 'node:crypto';
 
@@ -99,6 +99,18 @@ export async function readNote(input: { path: string }, ctx: Ctx): Promise<ReadN
 // ---------------------------------------------------------------- search
 
 const MAX_FILES_SCANNED = 150;
+const CACHE_LIMIT = 500;
+/** Note text by blob sha. Content addressed, so it is safe to share; access is checked by path before any fetch. */
+const blobCache = new Map<string, string>();
+async function cachedBlob(g: GithubCtx, sha: string): Promise<string> {
+  const key = `${g.owner}/${g.mainRepo}/${sha}`;
+  const hit = blobCache.get(key);
+  if (hit !== undefined) return hit;
+  const text = await getBlobText(g, g.mainRepo, sha);
+  if (blobCache.size >= CACHE_LIMIT) blobCache.delete(blobCache.keys().next().value as string);
+  blobCache.set(key, text);
+  return text;
+}
 const MAX_RESULTS = 8;
 const isNote = (p: string) => p.endsWith('.md') && (p.startsWith('company/') || p.startsWith('departments/'));
 const inArchive = (p: string) => p.split('/').includes('archive');
@@ -117,17 +129,16 @@ export async function search(input: { query: string; department?: string }, ctx:
     if (!exists || (allowed !== null && !allowed.has(dept))) return fail('Unknown department, or you do not have access to it.');
   }
   try {
-    const all = await listFiles(ctx.github, ctx.github.mainRepo);
+    const { files: all, truncated } = await listFiles(ctx.github, ctx.github.mainRepo);
     const candidates = all
-      .filter((p) => isNote(p) && !inArchive(p) && canReadPath(ctx.config, ctx.user.groups, p))
-      .filter((p) => (dept ? departmentOf(p) === dept : true))
-      .sort();
+      .filter((f) => f.mode !== '120000' && isNote(f.path) && !inArchive(f.path) && canReadPath(ctx.config, ctx.user.groups, f.path))
+      .filter((f) => (dept ? departmentOf(f.path) === dept : true))
+      .sort((a, b) => a.path.localeCompare(b.path));
     const scanned = candidates.slice(0, MAX_FILES_SCANNED);
     const hits: { path: string; distinct: number; total: number; snippets: string[] }[] = [];
     for (let i = 0; i < scanned.length; i += 8) {
-      await Promise.all(scanned.slice(i, i + 8).map(async (path) => {
-        const text = await getFileText(ctx.github, ctx.github.mainRepo, path);
-        if (text === null) return;
+      await Promise.all(scanned.slice(i, i + 8).map(async ({ path, sha }) => {
+        const text = await cachedBlob(ctx.github, sha);
         const lower = (path + '\n' + text).toLowerCase();
         const counts = terms.map((t) => lower.split(t).length - 1);
         const distinct = counts.filter((c) => c > 0).length;
@@ -138,7 +149,8 @@ export async function search(input: { query: string; department?: string }, ctx:
     }
     hits.sort((a, b) => b.distinct - a.distinct || b.total - a.total || a.path.localeCompare(b.path));
     const results = hits.slice(0, MAX_RESULTS).map(({ path, snippets }) => ({ path, snippets }));
-    const note = candidates.length > scanned.length ? ` Only the first ${MAX_FILES_SCANNED} notes were searched; narrow with a department.` : '';
+    const note = (candidates.length > scanned.length ? ` Only the first ${MAX_FILES_SCANNED} notes were searched; narrow with a department.` : '')
+      + (truncated ? ' The note list from GitHub was cut short, so some notes may be missing from this search.' : '');
     return { ok: true, message: results.length ? `Found ${results.length} matching note(s).${note}` : `No matching notes.${note}`, results };
   } catch (e) {
     return githubFailure(e);
@@ -158,11 +170,13 @@ export async function whatsNew(input: { days?: number }, ctx: Ctx): Promise<What
     const commits = (await listCommitsSince(ctx.github, ctx.github.mainRepo, since)).slice(0, 50);
     const lines: string[] = [];
     for (const c of commits) {
-      const files = (await commitFiles(ctx.github, ctx.github.mainRepo, c.sha)).filter((f) => isNote(f));
-      const readable = [...new Set(files.filter((f) => canReadPath(ctx.config, ctx.user.groups, f)))];
+      const touched = await commitFiles(ctx.github, ctx.github.mainRepo, c.sha);
+      const readable = [...new Set(touched.files.filter((f) => isNote(f) && canReadPath(ctx.config, ctx.user.groups, f)))];
       if (readable.length === 0) continue;
-      // The commit message is shown only when every note it touched is readable by this user.
-      const showMessage = readable.length === files.length;
+      // The commit message is shown only when nothing under departments/ (any file type) that
+      // this user cannot read was touched, and the file list is complete.
+      const hiddenTouched = touched.files.some((f) => departmentOf(f) !== null && !canReadPath(ctx.config, ctx.user.groups, f));
+      const showMessage = !touched.truncated && !hiddenTouched;
       const shown = readable.slice(0, 5).join(', ') + (readable.length > 5 ? `, and ${readable.length - 5} more` : '');
       lines.push(`- ${c.date.slice(0, 10)}: ${showMessage ? c.message : 'Notes updated'} (${shown})`);
     }

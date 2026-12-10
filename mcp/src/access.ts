@@ -12,7 +12,7 @@ export function readableDepartments(config: AccessConfig, groups: string[] = [])
   const map = config.access ?? {};
   if (Object.keys(map).length === 0) return null;
   const out = new Set<string>();
-  for (const g of groups) for (const d of map[g] ?? []) out.add(d);
+  for (const g of groups) if (Object.hasOwn(map, g) && Array.isArray(map[g])) for (const d of map[g]) out.add(d);
   return out;
 }
 

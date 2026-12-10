@@ -23,21 +23,33 @@ departments a person can read.
 
 ## Steps
 
-1. Copy the `mcp/src/` folder from team-brain into your server project (or depend on the
-   package). Files: `handlers.ts`, `access.ts`, `github.ts`, `sdk-adapter.ts`,
+1. Copy the `mcp/src/` folder from team-brain into your server project's own source tree
+   (not into `node_modules`, and do not depend on it as an npm package: Node refuses to
+   strip types from `.ts` files under `node_modules`, error
+   `ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`). Files: `handlers.ts`, `access.ts`, `github.ts`, `sdk-adapter.ts`,
    `instructions.md`, plus the vendored `scanner.mjs` and `inbox.mjs`. If you update the
    package later, copy the whole folder again so the vendored files stay in step.
 
-2. Install the SDK and zod in your server project (not in team-brain):
-   `npm install @modelcontextprotocol/sdk zod`. (SDK v2 uses
-   `@modelcontextprotocol/server` instead; the adapter works with either because you pass
-   in your own server and zod.)
+   If you run the code with Node 22.18 or newer directly, no build is needed. If your server
+   is compiled with `tsc` (or another bundler), the imports use explicit `.ts` extensions, so
+   set `"allowImportingTsExtensions": true` (with `noEmit` or an emitting bundler) or, for
+   plain `tsc` output, `"rewriteRelativeImportExtensions": true` (TypeScript 5.7 or newer),
+   plus `"erasableSyntaxOnly": true` and `"module": "NodeNext"`. See `mcp/tsconfig.json`.
+
+2. Install the SDK and zod in your server project (not in team-brain). Targeted SDK:
+   **`@modelcontextprotocol/server` 2.x** (current stable line; 2.5.0 was the latest on
+   2026-12-10), where `registerTool` takes `inputSchema` as a zod object
+   (`z.object({...})`, zod 4 via `zod/v4`). This is the adapter's default
+   (`schemaStyle: 'object'`). For the older **`@modelcontextprotocol/sdk` 1.x** (1.32.2 was
+   latest), `inputSchema` is a plain object of zod types, so pass `schemaStyle: 'shape'`;
+   zod 3.25 or newer is required there. Minimum supported: 1.32 (shape) or 2.0 (object);
+   older 1.x releases were not checked.
 
 3. Build the server with the brain instructions, then register the tools:
 
    ```ts
-   import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-   import * as z from 'zod';
+   import { McpServer } from '@modelcontextprotocol/server';   // 1.x: '@modelcontextprotocol/sdk/server/mcp.js'
+   import * as z from 'zod/v4';                                 // 1.x: 'zod'
    import { registerTeamBrainTools, loadInstructions } from './team-brain/sdk-adapter.ts';
 
    const server = new McpServer(
@@ -47,6 +59,7 @@ departments a person can read.
 
    registerTeamBrainTools(server, {
      z,
+     // schemaStyle: 'shape',  // only for @modelcontextprotocol/sdk 1.x
      // Called on every tool call. Build the context from YOUR sign-in.
      getContext: async (extra) => {
        const claims = verifyEntraToken(extra.authInfo);          // your code
@@ -83,8 +96,8 @@ departments a person can read.
 
 | Tool | Reads or writes | Notes |
 | --- | --- | --- |
-| `search` | main repo | Notes under `company/` and `departments/` the user can read. Archive is skipped. Scans up to 150 notes per call. |
-| `read_note` | main repo | Only `company/` and `departments/` paths. `..`, absolute paths and other folders are refused. Archive files can be read if the user can access the department. |
+| `search` | main repo | Notes under `company/` and `departments/` the user can read. Archive and symlinks are skipped. Scans up to 150 notes per call; note text is cached in memory by blob sha. Says so when GitHub cut the file list short. |
+| `read_note` | main repo | Only `company/` and `departments/` paths. `..`, absolute paths, other folders and symlinks are refused. Archive files can be read if the user can access the department. |
 | `whats_new` | main repo | Recent commits (1 to 60 days), only notes the user can read. |
 | `add_to_inbox` | inbox repo | Author and email always come from `ctx.user`. Text up to 4000 characters. Refused if it looks like a secret or an instruction. |
 
@@ -105,13 +118,17 @@ person's assistant cannot mark itself a person; it can only mark itself an agent
 - Refusal messages name the rule (for example `password`), never the text.
 - The inbox is a separate private repo so a pasted secret never reaches the main history.
 - Tool errors never include GitHub response bodies.
-- `whats_new` hides a commit message when the commit also touched notes the user cannot read.
+- `whats_new` hides a commit message when the commit touched any file (any type) under a department the user cannot read, or when GitHub's 300-file list limit may have hidden some.
 - Test your wiring with a fake GitHub: see `test/fake-github.mjs` and `test/mcp-handlers.test.mjs` in team-brain.
 
 ## Checked against
 
 - MCP TypeScript SDK `registerTool(name, { description, inputSchema }, callback)` returning
-  `{ content: [{ type: 'text', text }], isError? }`: https://github.com/modelcontextprotocol/typescript-sdk and
-  https://ts.sdk.modelcontextprotocol.io/v2/ (read 2026-12-10). The v1 package is
-  `@modelcontextprotocol/sdk`; v2 is `@modelcontextprotocol/server`. The `instructions`
-  constructor option was not shown on the pages read (verify on your SDK version).
+  `{ content: [{ type: 'text', text }], isError? }`. v2 README
+  (https://github.com/modelcontextprotocol/typescript-sdk, read 2026-12-10): package
+  `@modelcontextprotocol/server`, `inputSchema: z.object({...})` with `zod/v4`. v1.x docs
+  (https://raw.githubusercontent.com/modelcontextprotocol/typescript-sdk/v1.x/docs/server.md,
+  read 2026-12-10): package `@modelcontextprotocol/sdk`, `inputSchema` is a raw shape
+  (`{ weightKg: z.number() }`), zod peer dependency. Versions from `npm view` on
+  2026-12-10: sdk 1.32.2, server 2.5.0. The `instructions` constructor option was not shown
+  on either docs page (verify on your SDK version).
