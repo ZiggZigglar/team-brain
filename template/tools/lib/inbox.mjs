@@ -18,6 +18,8 @@ export const SOURCE_TYPES = ['person', 'agent'];
 export const INBOX_DOORS = ['MCP', 'Forms'];
 const FIELDS = ['author', 'email', 'sourceType', 'door', 'department', 'createdAt', 'id'];
 const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+/** One plain address, nothing else on the line. */
+export const SINGLE_EMAIL = /^[^\s@,;<>()"']+@[^\s@,;<>()"']+\.[A-Za-z]{2,}$/;
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 
 /**
@@ -31,6 +33,7 @@ function check(item) {
     if (/[\r\n]/.test(item[k])) throw new Error(`Inbox item ${k} must be one line`);
   }
   if (typeof item.body !== 'string') throw new Error('Inbox item needs a body');
+  if (!SINGLE_EMAIL.test(item.email)) throw new Error('Bad email (one address only)');
   if (!SOURCE_TYPES.includes(item.sourceType)) throw new Error('Bad sourceType (use person or agent)');
   if (!INBOX_DOORS.includes(item.door)) throw new Error(`Bad door (use ${INBOX_DOORS.join(' or ')})`);
   if (!SAFE_NAME.test(item.department)) throw new Error('Bad department (letters, digits, - and _ only)');

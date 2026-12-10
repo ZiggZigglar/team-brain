@@ -9,7 +9,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scan } from './lib/scanner.mjs';
-import { parseInboxItem } from './lib/inbox.mjs';
+import { parseInboxItem, SINGLE_EMAIL } from './lib/inbox.mjs';
 import { listFiles } from './lib/notes.mjs';
 import { loadSettings, parseArgs } from './lib/settings.mjs';
 
@@ -17,7 +17,8 @@ import { loadSettings, parseArgs } from './lib/settings.mjs';
 function ownEmailLine(text) {
   const end = text.indexOf('\n---', 4);
   const m = /^email: .*$/m.exec(end === -1 ? text : text.slice(0, end));
-  return m ? { start: m.index, end: m.index + m[0].length } : null;
+  // Exempt only a line holding exactly one address; two addresses on it must still flag.
+  return m && SINGLE_EMAIL.test(m[0].slice('email: '.length).trim()) ? { start: m.index, end: m.index + m[0].length } : null;
 }
 
 /**

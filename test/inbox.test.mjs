@@ -42,3 +42,11 @@ test('format errors name the field, never the value', () => {
     assert.throws(() => formatInboxItem({ ...item, [k]: secret }), (e) => !e.message.includes(secret) && e.message.includes(k));
   }
 });
+
+test('email must be a single address', () => {
+  for (const e of ['a@x.example, b@y.example', 'a@x.example b@y.example', 'not an email']) {
+    assert.throws(() => formatInboxItem({ ...item, email: e }), /email/);
+  }
+  const text = formatInboxItem(item).replace('email: dana@bluebird.example', 'email: a@x.example, b@y.example');
+  assert.equal(parseInboxItem(text), null);
+});

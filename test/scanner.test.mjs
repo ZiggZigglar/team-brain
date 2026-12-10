@@ -303,3 +303,8 @@ test('large inputs scan fast', () => {
     assert.ok(ms < 1000, `${s.slice(0, 20)} took ${ms}ms`);
   }
 });
+
+test('password: "is:" phrasing', () => {
+  assert.ok(flags('The password is: hunter2x', 'password'));
+  assert.ok(flags('password for wifi is: hunter2x', 'password'));
+});

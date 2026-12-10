@@ -125,7 +125,7 @@ const DETECTORS = {
     // the value must not be a plain word (policy is strict), so it needs a digit or symbol.
     ...matches(
       t,
-      /\b(?:password|passwd|passcode|passphrase|pwd)\b((?:\s+[\w'-]{1,20}){0,4}?)\s+is\s+["']?([^\s"',}]+)/gi,
+      /\b(?:password|passwd|passcode|passphrase|pwd)\b((?:\s+[\w'-]{1,20}){0,4}?)\s+is(?::\s{0,4}|\s+)["']?([^\s"',}]+)/gi,
       (m) => {
         if (isFiller(m[2])) return null;
         if (m[1].trim() !== '' && /^[A-Za-z]+[.,;!?]?$/.test(m[2])) return null;

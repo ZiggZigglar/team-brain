@@ -86,3 +86,12 @@ test('extra or duplicate front matter lines are scanned; the item own email line
   const ids = r.quarantined.map((q) => q.id).sort();
   assert.deepEqual(ids, ['dup2', 'dup3']);
 });
+
+test('two addresses on the own email line are flagged', () => {
+  const root = tmp();
+  const good = formatInboxItem({ ...base, id: 'two1', body: 'Fine text.' });
+  put(root, 'inbox/a/20261210T020304Z-two1.md', good.replace('email: dana@bluebird.example', 'email: dana@bluebird.example, boss@bluebird.example'));
+  const r = prescan(`${root}/inbox`);
+  assert.equal(r.clean.length, 0);
+  assert.deepEqual(r.quarantined[0].rules, ['contact-email']);
+});
