@@ -1,0 +1,115 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  applyDefaults, validateConfig, loadConfig, DEFAULT_THRESHOLDS, AUTH_MODES,
+} from '../template/tools/lib/config.mjs';
+
+const minimal = {
+  company: 'Bluebird Freight Co.',
+  admin: { name: 'Jane Doe', email: 'jane@example.com' },
+  auth: 'anthropic-api-key',
+};
+
+test('defaults are filled in', () => {
+  const c = applyDefaults(minimal);
+  assert.equal(c.timezone, 'UTC');
+  assert.deepEqual(c.departments, []);
+  assert.equal(c.editor.model, 'claude-sonnet-5-5');
+  assert.equal(c.editor.maxTurns, 30);
+  assert.deepEqual(c.access, {});
+  assert.equal(c.allowContactEmails, false);
+  assert.deepEqual(c.thresholds, DEFAULT_THRESHOLDS);
+  assert.equal(c.thresholds.staleDays, 90);
+  assert.equal(c.thresholds.archiveStruckDays, 30);
+  assert.equal(c.thresholds.shrinkPercent, 10);
+  assert.equal(c.thresholds.newDepartmentReviewDays, 30);
+  assert.equal(c.thresholds.undoWindowDays, 7);
+  assert.equal(c.thresholds.approvalTimeoutDays, 28);
+  assert.equal(c.thresholds.pendingFlagDays, 3);
+});
+
+test('partial overrides keep other defaults and do not mutate input', () => {
+  const input = { ...minimal, editor: { maxTurns: 10 }, thresholds: { staleDays: 60 } };
+  const c = applyDefaults(input);
+  assert.equal(c.editor.maxTurns, 10);
+  assert.equal(c.editor.model, 'claude-sonnet-5-5');
+  assert.equal(c.thresholds.staleDays, 60);
+  assert.equal(c.thresholds.undoWindowDays, 7);
+  assert.equal(input.editor.model, undefined);
+});
+
+test('valid config has no errors', () => {
+  const c = applyDefaults({
+    ...minimal,
+    timezone: 'America/Chicago',
+    departments: [{ name: 'sales', title: 'Sales', champion: { name: 'Sam Lee', email: 'sam@example.com' }, addedOn: '2026-12-01' }],
+    access: { 'group-1': ['sales'] },
+    sharepoint: { enabled: true, siteId: 's', driveId: 'd' },
+  });
+  assert.deepEqual(validateConfig(c), []);
+});
+
+test('all auth modes are accepted', () => {
+  for (const auth of AUTH_MODES) {
+    assert.deepEqual(validateConfig(applyDefaults({ ...minimal, auth })), []);
+  }
+});
+
+test('validation lists readable errors', () => {
+  const errors = validateConfig(applyDefaults({
+    company: '',
+    timezone: 'Mars/Base',
+    admin: { name: 'X' },
+    auth: 'password',
+    departments: [
+      { name: 'Sales Dept', title: 'Sales', champion: { name: 'A' }, addedOn: '12/01/2026' },
+      { name: 'ops', title: 'Ops', champion: { name: 'B', email: 'b@example.com' }, addedOn: '2026-12-01' },
+      { name: 'ops', title: 'Ops 2', champion: { name: 'C', email: 'c@example.com' }, addedOn: '2026-12-01' },
+    ],
+    access: { g: ['nowhere'] },
+    editor: { maxTurns: 0 },
+    allowContactEmails: 'yes',
+  }));
+  const text = errors.join('\n');
+  for (const needle of ['company', 'timezone', 'admin.email', 'auth', 'departments[0].name',
+    'departments[0].champion.email', 'departments[0].addedOn', 'duplicate', 'access', 'editor.maxTurns', 'allowContactEmails']) {
+    assert.ok(text.includes(needle), `missing error about ${needle}:\n${text}`);
+  }
+});
+
+test('non-object config is an error', () => {
+  assert.ok(validateConfig(null).length > 0);
+  assert.ok(validateConfig([]).length > 0);
+});
+
+test('loadConfig reads defaults from .team-brain/config.json', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tb-'));
+  mkdirSync(join(dir, '.team-brain'));
+  writeFileSync(join(dir, '.team-brain', 'config.json'), JSON.stringify(minimal));
+  const c = loadConfig(dir);
+  assert.equal(c.company, 'Bluebird Freight Co.');
+  assert.equal(c.timezone, 'UTC');
+});
+
+test('loadConfig throws one error listing every problem', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tb-'));
+  mkdirSync(join(dir, '.team-brain'));
+  writeFileSync(join(dir, '.team-brain', 'config.json'), JSON.stringify({ auth: 'nope' }));
+  assert.throws(() => loadConfig(dir), (e) => {
+    assert.match(e.message, /company/);
+    assert.match(e.message, /admin/);
+    assert.match(e.message, /auth/);
+    return true;
+  });
+});
+
+test('loadConfig reports missing and unparseable files', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tb-'));
+  assert.throws(() => loadConfig(dir), /config\.json/);
+  mkdirSync(join(dir, '.team-brain'));
+  writeFileSync(join(dir, '.team-brain', 'config.json'), '{ not json');
+  assert.throws(() => loadConfig(dir), /not valid JSON/);
+});

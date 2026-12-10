@@ -1,0 +1,13 @@
+{
+  "name": "team-brain",
+  "version": "0.1.0",
+  "description": "A shared, AI-maintained markdown knowledge base for a company.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "test": "node --test \"test/**/*.test.mjs\""
+  }
+}
