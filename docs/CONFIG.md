@@ -3,8 +3,8 @@
 Setup saves your answers in `team-brain.config.json` on your computer (gitignored) and writes
 the company part into the brain repo as `.team-brain/config.json`. Change settings in your
 answers file and rerun `node scripts/setup.mjs`. You may also edit these settings in the repo
-copy by hand: `approvals`, `sharepoint`, `allowContactEmails`, `thresholds`, `editor` and
-`access`. Setup and add-department keep a hand edit for any setting your answers leave out
+copy by hand: `approvals`, `sharepoint`, `allowContactEmails`, `thresholds`, `editor`,
+`access` and `notices`. Setup and add-department keep a hand edit for any setting your answers leave out
 (missing or empty), print a warning naming it and copy it into your answers file, so from then
 on change it there. A setting your answers do have always wins. Every field below has a
 validator, so a typo is reported in plain words.
@@ -32,6 +32,8 @@ validator, so a typo is reported in plain words.
 | `approvals.serviceAccount` | no | empty | The GitHub login the Power Automate flows sign in as. Empty until the approval flow exists. Only this account and `approvals.admins` can approve, reject or undo. |
 | `approvals.admins` | no | `[]` | GitHub logins of people who may also add approval labels. |
 | `approvals.botLogin` | no | `github-actions` | The login that posts the workflows' own comments (the undo tool trusts machine notes only from it). |
+| `notices.channel` | no | `teams` | How notices and approvals reach people. `teams`: Teams cards and the Power Automate approval flow. `email`: plain email from one shared mailbox through Microsoft Graph; champions answer approval requests by replying APPROVE or REJECT, and FYI emails by replying UNDO within the undo window. See the [email guide](EMAIL.md). |
+| `notices.mailbox` | when `channel` is `email` | empty | The shared mailbox address the emails are sent from (and replies come back to), for example `brain@bluebird.example`. |
 | `thresholds.*` | no | see below | Day and percent limits. All must be numbers above 0. |
 
 ### Thresholds
@@ -61,7 +63,7 @@ changed them.
 | `authSettings.awsRegion` | Bedrock only. Default `us-east-1`. |
 | `authSettings.gcpProject`, `authSettings.gcpRegion` | Vertex only. Region default `us-east5`; the project id is required. |
 | `authSettings.foundryBaseUrl` | Foundry only. The endpoint URL, for example `https://<resource>.services.ai.azure.com`. |
-| `teamsWebhook` | `true` if you want Teams notices; setup then asks for the `TEAMS_WEBHOOK_URL` secret. |
+| `teamsWebhook` | `true` if you want Teams notices; setup then asks for the `TEAMS_WEBHOOK_URL` secret. Not asked when `notices.channel` is `email`. |
 
 ## GitHub secrets and variable
 
@@ -75,6 +77,7 @@ changed them.
 | `TEAM_BRAIN_INBOX_TOKEN` | Reading and pushing to the inbox repo (always). A fine-grained token for the inbox repo only, Contents read and write. Steps: the "Create the inbox token" section of the README. |
 | `TEAMS_WEBHOOK_URL` | Teams notices and the digest (optional) |
 | `SP_TENANT_ID`, `SP_CLIENT_ID`, `SP_CLIENT_SECRET` | SharePoint publishing (optional) |
+| `MAIL_TENANT_ID`, `MAIL_CLIENT_ID`, `MAIL_CLIENT_SECRET` | Email notices, when `notices.channel` is `email`. See the [email guide](EMAIL.md). |
 | variable `TEAM_BRAIN_INBOX_REPO` | The inbox repo as `owner/name` (not secret) |
 
 ## Example

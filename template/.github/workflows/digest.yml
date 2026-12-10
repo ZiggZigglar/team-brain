@@ -2,6 +2,8 @@
 # history of the default branch, the GitHub issues and the editor's run records (no AI), writes
 # the full version to the job summary and posts the Teams card (cards/digest.json) to the
 # webhook in the TEAMS_WEBHOOK_URL secret. Without the secret it only writes the summary.
+# In email mode (config notices.channel "email") it emails the digest to the admin instead, with
+# the MAIL_* secrets that only the digest step gets.
 #
 # Placeholder that setup (scripts/setup.mjs) fills in. The marker sits at the end of the cron
 # line and setup replaces that line:
@@ -54,11 +56,14 @@ jobs:
           EVENT: ${{ github.event_name }}
         run: node tools/digest.mjs gate --event "$EVENT"
 
-      - name: Build the digest and post it to Teams
+      - name: Build the digest and send it (Teams or email)
         if: steps.gate.outputs.run == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TEAMS_WEBHOOK_URL: ${{ secrets.TEAMS_WEBHOOK_URL }}
+          MAIL_TENANT_ID: ${{ secrets.MAIL_TENANT_ID }}
+          MAIL_CLIENT_ID: ${{ secrets.MAIL_CLIENT_ID }}
+          MAIL_CLIENT_SECRET: ${{ secrets.MAIL_CLIENT_SECRET }}
         run: |
           git config --global user.name "team-brain editor"
           git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"

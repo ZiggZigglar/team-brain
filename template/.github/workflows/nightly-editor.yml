@@ -25,6 +25,9 @@
 #
 # Teams notices (optional): secret TEAMS_WEBHOOK_URL, used only by the notify step after the push
 # (tools/notify.mjs); without it that step logs one line and does nothing.
+# Email notices (config notices.channel "email", see docs/EMAIL.md): secrets MAIL_TENANT_ID,
+# MAIL_CLIENT_ID and MAIL_CLIENT_SECRET, also used only by the notify step. It then emails the
+# approval requests, the FYIs (with undo) and the refused alert instead of posting Teams cards.
 #
 # Other settings: repository variable TEAM_BRAIN_INBOX_REPO (owner/name of the private
 # inbox repo) and secret TEAM_BRAIN_INBOX_TOKEN (a token that can read and push to it).
@@ -160,12 +163,15 @@ jobs:
           export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="$header"
           node tools/nightly.mjs publish --work "$WORK" --today "${{ steps.cfg.outputs.night }}" --push --branch "${{ github.event.repository.default_branch }}"
 
-      - name: Post Teams notices (refused items to the admin, merged changes to each champion)
+      - name: Send notices (Teams or email; refused items to the admin, changes to each champion)
         if: steps.gate.outputs.run == 'true' && !cancelled() && steps.push.outcome == 'success' && steps.publish.outcome == 'success'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TEAMS_WEBHOOK_URL: ${{ secrets.TEAMS_WEBHOOK_URL }}
+          MAIL_TENANT_ID: ${{ secrets.MAIL_TENANT_ID }}
+          MAIL_CLIENT_ID: ${{ secrets.MAIL_CLIENT_ID }}
+          MAIL_CLIENT_SECRET: ${{ secrets.MAIL_CLIENT_SECRET }}
           NIGHT: ${{ steps.cfg.outputs.night }}
         run: node tools/notify.mjs --night "$NIGHT"
 

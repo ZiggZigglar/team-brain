@@ -3,6 +3,8 @@
 # waited 3 days by default (thresholds.pendingFlagDays) and then every 7 days by default
 # (thresholds.nudgeEveryDays), and re-runs approved/rejected/undo labels whose workflow
 # run was dropped or failed. See tools/sweep.mjs for how ages are measured.
+# In email mode (config notices.channel "email") the sweep emails the reminder itself, with the
+# MAIL_* secrets that only the Sweep step gets, and adds no nudge-due label.
 # Everything it does with GITHUB_TOKEN (labels, comments, the log commit) starts no other
 # workflow, and nothing depends on that.
 name: Sweep
@@ -46,6 +48,9 @@ jobs:
       - name: Sweep
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MAIL_TENANT_ID: ${{ secrets.MAIL_TENANT_ID }}
+          MAIL_CLIENT_ID: ${{ secrets.MAIL_CLIENT_ID }}
+          MAIL_CLIENT_SECRET: ${{ secrets.MAIL_CLIENT_SECRET }}
         run: |
           header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           echo "::add-mask::$header"

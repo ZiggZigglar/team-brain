@@ -210,6 +210,13 @@ test('authPlan and requiredSecrets are consistent', () => {
   assert.throws(() => authPlan('vertex', { gcpProject: 'bad project; rm -rf', gcpRegion: 'us-east5' }), /gcpProject/);
 });
 
+test('email notices add the MAIL_* secrets instead of the Teams webhook', () => {
+  assert.deepEqual(requiredSecrets({ auth: 'anthropic-api-key', notices: { channel: 'email', mailbox: 'brain@bluebird.example' }, teamsWebhook: true }),
+    ['ANTHROPIC_API_KEY', 'TEAM_BRAIN_INBOX_TOKEN', 'MAIL_TENANT_ID', 'MAIL_CLIENT_ID', 'MAIL_CLIENT_SECRET']);
+  assert.deepEqual(requiredSecrets({ auth: 'anthropic-api-key', notices: { channel: 'teams' }, teamsWebhook: true }),
+    ['ANTHROPIC_API_KEY', 'TEAM_BRAIN_INBOX_TOKEN', 'TEAMS_WEBHOOK_URL']);
+});
+
 test('sharepoint and Teams answers add their secrets', () => {
   const w = world();
   const env = { ANTHROPIC_API_KEY: 'a', TEAM_BRAIN_INBOX_TOKEN: 'b', TEAMS_WEBHOOK_URL: 'https://hooks.example/abc', SP_TENANT_ID: 't', SP_CLIENT_ID: 'c', SP_CLIENT_SECRET: 's' };

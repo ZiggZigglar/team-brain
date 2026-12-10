@@ -83,9 +83,12 @@ Setup is a script that asks questions and saves the answers in `team-brain.confi
    private repos if they are missing (the main "brain" repo and a separate inbox repo),
    copies the template into the main repo, fills in your editor sign-in choice, creates the
    labels, and sets the GitHub secrets. Nothing is pushed unless you add `--push`.
-3. Create the Power Automate flows for approvals and Forms intake:
+3. Choose how notices and approvals reach people (setup asks). With Teams, create the Power
+   Automate flows for approvals and Forms intake:
    [power-automate/APPROVAL-FLOW.md](power-automate/APPROVAL-FLOW.md) and
-   [power-automate/INTAKE-FORMS.md](power-automate/INTAKE-FORMS.md).
+   [power-automate/INTAKE-FORMS.md](power-automate/INTAKE-FORMS.md). With email, set up one
+   shared mailbox and an Entra app as [docs/EMAIL.md](docs/EMAIL.md) explains (Forms intake
+   still uses INTAKE-FORMS.md).
 4. Add the four brain tools to your MCP server:
    [mcp/docs/ADD-TO-YOUR-MCP-SERVER.md](mcp/docs/ADD-TO-YOUR-MCP-SERVER.md).
 5. Make Claude use the brain by default:

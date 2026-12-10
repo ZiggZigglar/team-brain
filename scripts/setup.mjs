@@ -99,7 +99,14 @@ async function interview(p, saved) {
   if (await p.yesNo('Publish approved notes to SharePoint?', d.sharepoint?.enabled ?? false)) {
     a.sharepoint = { ...(d.sharepoint ?? {}), enabled: true, siteId: await p.ask('  SharePoint site id?', d.sharepoint?.siteId), driveId: await p.ask('  Document library (drive) id?', d.sharepoint?.driveId) };
   } else if (d.sharepoint) a.sharepoint = { ...d.sharepoint, enabled: false };
-  a.teamsWebhook = await p.yesNo('Post notices to a Teams channel (incoming webhook)?', d.teamsWebhook ?? false);
+  const channel = (await p.ask('Send notices and approvals by Teams (Power Automate) or by email from one shared mailbox? (teams, email)', d.notices?.channel ?? 'teams')).toLowerCase();
+  if (channel === 'email') {
+    a.notices = { channel: 'email', mailbox: await p.ask('  Shared mailbox address the emails come from (like brain@bluebird.example)?', d.notices?.mailbox) };
+    a.teamsWebhook = false; // email mode sends every notice by email
+  } else {
+    a.notices = { ...(d.notices ?? {}), channel: 'teams' };
+    a.teamsWebhook = await p.yesNo('Post notices to a Teams channel (incoming webhook)?', d.teamsWebhook ?? false);
+  }
   console.log('Access map: which Entra group id may read which departments. Empty group id to finish (everyone reads everything).');
   a.access = {};
   for (;;) {
@@ -203,7 +210,11 @@ async function main() {
   say('');
   say('Next steps');
   if (!args.push) say('  1. Push both repos with the commands printed above (or rerun this with --push).');
-  say(`  ${args.push ? 1 : 2}. Create the Power Automate flows: power-automate/APPROVAL-FLOW.md (approvals) and power-automate/INTAKE-FORMS.md (Teams and Forms intake).`);
+  if (answers.notices?.channel === 'email') {
+    say(`  ${args.push ? 1 : 2}. Email notices: set up the shared mailbox ${answers.notices.mailbox} and the Entra app (Mail.Send and Mail.ReadWrite, limited to that mailbox) as docs/EMAIL.md explains, then set the MAIL_* secrets. Forms intake: power-automate/INTAKE-FORMS.md.`);
+  } else {
+    say(`  ${args.push ? 1 : 2}. Create the Power Automate flows: power-automate/APPROVAL-FLOW.md (approvals) and power-automate/INTAKE-FORMS.md (Teams and Forms intake).`);
+  }
   say(`  ${args.push ? 2 : 3}. Add the MCP tools to your MCP server: mcp/docs/ADD-TO-YOUR-MCP-SERVER.md, and see adoption/docs/ROLLOUT.md.`);
   if (answers.auth === 'bedrock' || answers.auth === 'vertex' || answers.auth === 'foundry') {
     say(`  - Set editor.model in ${ANSWERS_FILE} to the ${answers.auth} model name, then rerun setup.`);

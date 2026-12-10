@@ -9,8 +9,8 @@ Do not edit, add, move or delete files here by hand, and do not open pull reques
 `departments/` or `company/`. Only the nightly pipeline (the editor and its plain scripts)
 writes to notes. Admins may edit `company/`. `.team-brain/config.json` is written by setup from the setup answers
 (`team-brain.config.json` on the admin's computer). Admins change settings in the answers and
-rerun setup, or edit `approvals`, `sharepoint`, `allowContactEmails`, `thresholds`, `editor` or
-`access` here by hand: setup keeps such an edit when the answers leave that setting out.
+rerun setup, or edit `approvals`, `sharepoint`, `allowContactEmails`, `thresholds`, `editor`,
+`access` or `notices` here by hand: setup keeps such an edit when the answers leave that setting out.
 
 ## Add a fact through the inbox
 

@@ -1,0 +1,148 @@
+# Email notices and approvals (Microsoft Graph)
+
+Setup asks how notices and approvals should reach people. With **email**, team-brain sends
+everything from one shared mailbox, such as `brain@bluebird.example`, instead of Teams cards and
+Power Automate:
+
+- **Approval requests** to the department champion for each change that waits. The champion
+  replies with APPROVE or REJECT as the first word.
+- **Reminders** when a request has waited 3 days, then every 7 days (the same thresholds as the
+  Teams reminders).
+- **FYI notices** for changes that were merged right away, one email per change. The champion
+  can reply UNDO within the undo window (7 days by default). No reply means the change is kept.
+- **Refused alerts** to the admin (item ids and rule names only, never the text).
+- **The weekly digest** to the admin.
+
+Facts below were read from Microsoft Learn on 2026-12-10. Anything marked "(verify)" I could not
+confirm from the docs, so check it in your own tenant before relying on it.
+
+## How replies are trusted
+
+Every email a champion can answer has a one-time code in its subject, like
+`[team-brain #12 x7Kq9_bR2mZa] Approve a change to sales`. The code is random and works for that
+one email only. GitHub keeps only a fingerprint (a SHA-256 hash) of it on the issue, never the
+code itself. A reply counts only when all of these hold:
+
+- it comes from the champion of that issue's department (the exact address in the config);
+- its subject still carries the code (so keep the subject as it is when replying);
+- the receiving mail server did not mark it as failing its sender checks (SPF, DKIM or DMARC);
+- the change is still waiting (or, for UNDO, still inside the undo window).
+
+A workflow reads the shared mailbox every 15 minutes to pick up replies.
+
+## What you need
+
+- A Microsoft 365 tenant with Exchange Online, and someone who is an Exchange administrator and
+  can register apps in Microsoft Entra.
+- A shared mailbox for team-brain. Shared mailboxes normally need no licence of their own
+  (verify: this depends on the mailbox size and your plan).
+- About 30 minutes.
+
+## Step 1: create the shared mailbox
+
+In the Exchange admin center, open Recipients, then Mailboxes, then "Add a shared mailbox". Give
+it a clear name, such as "Company brain", and an address such as `brain@bluebird.example`. This
+address goes into setup as the shared mailbox (`notices.mailbox`).
+
+## Step 2: register the app in Microsoft Entra
+
+1. In the Microsoft Entra admin center, open App registrations, then New registration. Name it
+   "team-brain mail". Leave the redirect address empty. Register.
+2. On its Overview page, copy the **Directory (tenant) ID** and the **Application (client) ID**.
+3. Open Certificates and secrets, then New client secret. Pick an expiry and set a calendar
+   reminder to make a new one before it runs out. Copy the secret **Value** right away (it is
+   shown only once).
+
+The app needs two application permissions on Microsoft Graph: **Mail.Send** (to send the
+emails) and **Mail.ReadWrite** (so the reply reader can read replies and file them away).
+Mail.ReadWrite does not include sending, which is why both are needed. Both are very powerful
+if left unlimited: they reach every mailbox in the company. Step 3 limits them to the one shared
+mailbox. Do not skip it.
+
+## Step 3: limit the app to the shared mailbox
+
+### Recommended: RBAC for Applications in Exchange Online
+
+Microsoft's current way to limit an app to some mailboxes. With it you grant the two permissions
+in Exchange, limited to the shared mailbox, and **not** in Entra. Permissions granted in Entra
+add up with the Exchange ones, so an Entra grant of Mail.Send or Mail.ReadWrite would undo the
+limit. If you already added and consented them under API permissions in Entra, remove them.
+
+You need to be in the Exchange "Organization Management" role group. In PowerShell, after
+`Connect-ExchangeOnline`:
+
+```powershell
+# 1. Point Exchange at the app. Use the IDs from Entra's "Enterprise applications" page for
+#    this app (not the App registrations page, which shows a different Object ID).
+New-ServicePrincipal -AppId <Application (client) ID> -ObjectId <Enterprise application Object ID> -DisplayName "team-brain mail"
+
+# 2. A scope that holds only the shared mailbox (verify: the filter property name).
+New-ManagementScope -Name "team-brain mailbox" -RecipientRestrictionFilter "PrimarySmtpAddress -eq 'brain@bluebird.example'"
+
+# 3. The two permissions, limited to that scope.
+New-ManagementRoleAssignment -App <Enterprise application Object ID> -Role "Application Mail.Send" -CustomResourceScope "team-brain mailbox"
+New-ManagementRoleAssignment -App <Enterprise application Object ID> -Role "Application Mail.ReadWrite" -CustomResourceScope "team-brain mailbox"
+
+# 4. Check: InScope must be True for the shared mailbox, and False for anyone else's.
+Test-ServicePrincipalAuthorization -Identity "team-brain mail" -Resource brain@bluebird.example
+Test-ServicePrincipalAuthorization -Identity "team-brain mail" -Resource someone.else@bluebird.example
+```
+
+Changes can take 30 minutes to 2 hours to apply. The test command shows the result right away.
+
+### Alternative: an application access policy (older)
+
+Microsoft says RBAC for Applications replaces application access policies, but the older way
+still limits an app (verify that it is still supported in your tenant):
+
+1. In Entra, add Mail.Send and Mail.ReadWrite under the app's API permissions (Microsoft Graph,
+   Application permissions) and grant admin consent.
+2. Make a mail-enabled security group whose only member is the shared mailbox.
+3. In PowerShell (verify the parameters):
+
+```powershell
+New-ApplicationAccessPolicy -AppId <Application (client) ID> -PolicyScopeGroupId <group address> -AccessRight RestrictAccess -Description "team-brain mail: shared mailbox only"
+Test-ApplicationAccessPolicy -Identity brain@bluebird.example -AppId <Application (client) ID>
+Test-ApplicationAccessPolicy -Identity someone.else@bluebird.example -AppId <Application (client) ID>
+```
+
+The first test should say "Granted" and the second "Denied".
+
+## Step 4: the GitHub secrets
+
+Setup asks for these when you choose email (or set them later with `gh secret set` in the main
+repo):
+
+| Secret | Value |
+| --- | --- |
+| `MAIL_TENANT_ID` | Directory (tenant) ID from step 2 |
+| `MAIL_CLIENT_ID` | Application (client) ID from step 2 |
+| `MAIL_CLIENT_SECRET` | The client secret value from step 2 |
+
+Only the workflow steps that send or read mail get these secrets. They are never written to
+logs; a failed email shows only the HTTP status.
+
+## Step 5: try it
+
+Run the "Weekly digest" workflow by hand (Actions, Weekly digest, Run workflow). The admin should
+get the digest email from the shared mailbox within a few minutes. If not, the run log names the
+HTTP status: 401 usually means a wrong tenant id, client id or secret; 403 usually means the
+mailbox limit in step 3 does not include the shared mailbox yet (or is still applying).
+
+## Good to know
+
+- Sent emails are saved in the shared mailbox's Sent Items, so you can see what went out.
+- Exchange Online has sending limits per mailbox (verify the current numbers for your plan).
+  team-brain sends a handful of emails a night, far below them.
+- The emails show only the proposed fact line and the line it replaces, never inbox text from
+  refused items.
+- To switch back to Teams, set `notices.channel` to `teams` in your answers file and rerun setup.
+
+## Sources
+
+- Send mail: https://learn.microsoft.com/en-us/graph/api/user-sendmail (Mail.Send is the only
+  application permission; success is 202 Accepted; saved to Sent Items by default).
+- RBAC for Applications: https://learn.microsoft.com/en-us/exchange/permissions-exo/application-rbac
+  (page dated 2026-10-27: roles "Application Mail.Send" and "Application Mail.ReadWrite", Entra
+  grants add up with Exchange grants, 30 minutes to 2 hours to apply, replaces application
+  access policies).

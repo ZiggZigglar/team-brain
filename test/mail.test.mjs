@@ -119,7 +119,7 @@ test('templates escape every value and say how to answer', () => {
   assert.match(x.html, /odd1<\/code> \(editor-refused\)/);
   assert.match(x.html, /f-1<\/code> \(card-number; item a1\)/);
   assert.equal(esc(`<&>"'`), '&lt;&amp;&gt;&quot;&#39;');
-  assert.ok(!/—/.test(r.html + n.html + f.html + x.html));
+  assert.ok(!/\u2014/.test(r.html + n.html + f.html + x.html));
 });
 
 // ---- config
@@ -256,4 +256,19 @@ test('digest (email): emailed to the admin, not posted to Teams', async () => {
   assert.match(fg.sent[0].subject, /^\[team-brain\] Weekly digest: /);
   assert.match(fg.sent[0].content, /Approvals:/);
   assert.ok(!fg.calls.some((c) => c.url.startsWith('https://hooks.')));
+});
+
+// ---- workflows: MAIL_* secrets reach only the steps that send mail
+
+test('workflows: the MAIL_* secrets are passed only to the notify, sweep and digest steps', () => {
+  const wf = (f) => readFileSync(new URL(`../template/.github/workflows/${f}`, import.meta.url), 'utf8');
+  const stepsOf = (text) => text.split(/^ {6}- name: /m).slice(1);
+  const expected = { 'nightly-editor.yml': /tools\/notify\.mjs/, 'sweep.yml': /tools\/sweep\.mjs/, 'digest.yml': /tools\/digest\.mjs --mark/, 'approval.yml': null, 'sharepoint.yml': null };
+  for (const [file, sender] of Object.entries(expected)) {
+    const withMail = stepsOf(wf(file)).filter((s) => /secrets\.MAIL_/.test(s));
+    if (!sender) { assert.equal(withMail.length, 0, `${file} gets no mail secret`); continue; }
+    assert.equal(withMail.length, 1, `${file}: one step`);
+    assert.match(withMail[0], sender);
+    for (const k of ['MAIL_TENANT_ID', 'MAIL_CLIENT_ID', 'MAIL_CLIENT_SECRET']) assert.match(withMail[0], new RegExp(`^ {10}${k}: \\$\\{\\{ secrets\\.${k} \\}\\}$`, 'm'));
+  }
 });
