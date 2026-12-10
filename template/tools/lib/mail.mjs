@@ -43,12 +43,9 @@ import { randomBytes, createHash } from 'node:crypto';
 import { marker, readMarkers, comment, isoNoMs } from './approvals.mjs';
 import { EMAIL } from './config.mjs';
 import { sourcesNote } from './cards.mjs';
+import { GRAPH, GraphError, checkCreds, graphCall, getToken } from './graph-auth.mjs';
 
-const GRAPH = 'https://graph.microsoft.com/v1.0';
 export const MAIL_SECRETS = ['MAIL_TENANT_ID', 'MAIL_CLIENT_ID', 'MAIL_CLIENT_SECRET'];
-const TENANT = /^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$/;
-const CLIENT_ID = /^[A-Za-z0-9-]{8,64}$/;
-const RETRY_STATUS = new Set([429, 503, 504]);
 
 // ---- one-time codes, subjects and machine blocks
 
@@ -118,13 +115,12 @@ export function sentCodes(comments, bot) {
 
 // ---- Graph client
 
-class MailError extends Error {
-  constructor(message, status) { super(message); this.status = status; this.mailError = true; }
-}
+/** Mail errors are GraphError (lib/graph-auth.mjs): what failed and the HTTP status, nothing else. */
+export { GraphError };
 
-/** A message that is safe to log for any error: mail errors say what failed and the status;
+/** A message that is safe to log for any error: Graph errors say what failed and the status;
  * anything else (a gh failure may quote its output) gives the error class only. */
-export const safeMessage = (e) => (e?.mailError ? e.message : `${e?.constructor?.name ?? 'Error'} (details left out of the log)`);
+export const safeMessage = (e) => (e instanceof GraphError ? e.message : `${e?.constructor?.name ?? 'Error'} (details left out of the log)`);
 
 /** The MAIL_* secrets from an environment. */
 export const mailCreds = (env = process.env) => ({ tenantId: env.MAIL_TENANT_ID, clientId: env.MAIL_CLIENT_ID, clientSecret: env.MAIL_CLIENT_SECRET });
@@ -132,61 +128,42 @@ export const mailCreds = (env = process.env) => ({ tenantId: env.MAIL_TENANT_ID,
 /** Names of the MAIL_* secrets that are missing (empty list when all are set). */
 export const missingMailSecrets = (env = process.env) => MAIL_SECRETS.filter((k) => typeof env[k] !== 'string' || env[k] === '');
 
-function checkCreds(c = {}) {
-  if (typeof c.tenantId !== 'string' || !TENANT.test(c.tenantId)) throw new Error('MAIL_TENANT_ID is missing or not a tenant id or domain name');
-  if (typeof c.clientId !== 'string' || !CLIENT_ID.test(c.clientId)) throw new Error('MAIL_CLIENT_ID is missing or not an application (client) id');
-  if (typeof c.clientSecret !== 'string' || c.clientSecret === '') throw new Error('MAIL_CLIENT_SECRET is missing');
+/**
+ * Why email cannot be sent right now, as one log line, or null when it can: a missing or bad
+ * notices.mailbox, or missing MAIL_* secrets. `what` names what was not sent.
+ */
+export function mailProblem(settings, env, what) {
+  if (!settings?.notices?.mailbox) return `::warning::notices.channel is email but notices.mailbox is not a valid email address, so ${what} was not sent (and nothing goes to Teams either). Fix notices.mailbox in the config.`;
+  const missing = missingMailSecrets(env);
+  if (missing.length) return `::warning::Email notices are on but ${missing.join(', ')} is not set, so ${what} was not sent.`;
+  return null;
 }
 
 const isAddress = (s) => typeof s === 'string' && s.length <= 254 && EMAIL.test(s);
 
 /**
  * A mail sender for one shared mailbox. Signs in once (client credentials) and reuses the token.
+ *
+ * Sending is retried only on 429 (throttled: Graph did not accept the message), waiting the
+ * Retry-After time. A 503, 504 or a timeout is NOT retried: Graph may already have accepted the
+ * message, and a retry could send it twice. In that case the caller marks the code dead
+ * (email-failed block) and the champion gets a fresh code on the next run, which may mean one
+ * extra email but never a code that counts without a record.
  * @param {{ mailbox: string, creds: object, fetch?: Function, sleep?: Function }} o
  * @returns {{ sendMail: (m: { to: string, subject: string, html?: string, text?: string }) => Promise<{ status: number }> }}
  */
 export function createMailer({ mailbox, creds, fetch = globalThis.fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   if (!isAddress(mailbox)) throw new Error('notices.mailbox must be the shared mailbox address');
-  checkCreds(creds);
+  checkCreds(creds, 'MAIL');
+  const ctx = { fetch, sleep };
   let token = null;
-
-  async function call(what, url, init) {
-    for (let attempt = 1; ; attempt++) {
-      let res;
-      try {
-        res = await fetch(url, { ...init, signal: AbortSignal.timeout(30000) });
-      } catch {
-        throw new MailError(`${what} failed: network error`, 'network');
-      }
-      if (RETRY_STATUS.has(res.status) && attempt < 4) {
-        const ra = Number.parseInt(res.headers?.get?.('retry-after') ?? '', 10);
-        await sleep((Number.isFinite(ra) && ra >= 0 ? Math.min(ra, 60) : 2 ** attempt) * 1000);
-        continue;
-      }
-      if (!res.ok) throw new MailError(`${what} failed: HTTP ${res.status}`, res.status);
-      return res;
-    }
-  }
-
-  async function signIn() {
-    const body = new URLSearchParams({
-      client_id: creds.clientId, client_secret: creds.clientSecret, scope: 'https://graph.microsoft.com/.default', grant_type: 'client_credentials',
-    }).toString();
-    const res = await call('Sign-in to Microsoft Entra', `https://login.microsoftonline.com/${encodeURIComponent(creds.tenantId)}/oauth2/v2.0/token`, {
-      method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body,
-    });
-    let json = null;
-    try { json = await res.json(); } catch { json = null; }
-    if (typeof json?.access_token !== 'string' || json.access_token === '') throw new MailError('Sign-in to Microsoft Entra failed: no access token', res.status);
-    return json.access_token;
-  }
 
   async function sendMail({ to, subject, html, text } = {}) {
     if (!isAddress(to)) throw new Error('sendMail: "to" is not a valid email address');
     if (typeof subject !== 'string' || subject.trim() === '' || /[\r\n]/.test(subject)) throw new Error('sendMail: the subject must be one line of text');
     const isHtml = typeof html === 'string' && html !== '';
     if (!isHtml && (typeof text !== 'string' || text === '')) throw new Error('sendMail: give html or text');
-    token ??= await signIn();
+    token ??= await getToken(ctx, creds, { showCode: false });
     const body = JSON.stringify({
       message: {
         subject,
@@ -195,8 +172,8 @@ export function createMailer({ mailbox, creds, fetch = globalThis.fetch, sleep =
       },
       saveToSentItems: true,
     });
-    const res = await call('Sending an email', `${GRAPH}/users/${encodeURIComponent(mailbox)}/sendMail`, {
-      method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body,
+    const res = await graphCall(ctx, 'Sending an email', 'POST', `${GRAPH}/users/${encodeURIComponent(mailbox)}/sendMail`, {
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body, retry: [429], showCode: false, timeoutMs: 30000,
     });
     return { status: res.status };
   }

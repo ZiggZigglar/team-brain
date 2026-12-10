@@ -38,7 +38,7 @@ import { publish } from './lib/publish.mjs';
 import { git } from './lib/git.mjs';
 import { commitLog, handleApproval } from './approval.mjs';
 import { handleUndo } from './revert.mjs';
-import { createMailer, mailCreds, missingMailSecrets, nudgeEmail, sendCodedEmail, safeMessage } from './lib/mail.mjs';
+import { createMailer, mailCreds, mailProblem, nudgeEmail, sendCodedEmail, safeMessage } from './lib/mail.mjs';
 import {
   viewIssue, listIssues, editLabels, comment, closeIssue, ensureLabels, marker, readMarkers, actorName, logLine, logPath, isoNoMs, labelActor,
   WINDOW_LABEL, TIMED_OUT_LABEL, NUDGE_LABEL,
@@ -168,8 +168,8 @@ export function runSweep(root, { push = false, remote = 'origin', env, now = new
  */
 export async function emailNudges(root, nudged, { env = process.env, now = new Date(), fetch, sleep, settings = loadSettings(root), onError = (e) => process.stderr.write(`sweep: could not email the reminder for issue #${e.issue}: ${e.error}\n`), log = (l) => process.stdout.write(`${l}\n`) } = {}) {
   if (!nudged.length) return [];
-  const missing = missingMailSecrets(env);
-  if (missing.length) { log(`::warning::Email notices are on but ${missing.join(', ')} is not set; no reminder was emailed.`); return []; }
+  const problem = mailProblem(settings, env, 'no reminder');
+  if (problem) { log(problem); return []; }
   const mailer = createMailer({ mailbox: settings.notices.mailbox, creds: mailCreds(env), fetch, sleep });
   const emailed = [];
   for (const n of nudged) {

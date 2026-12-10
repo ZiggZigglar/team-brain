@@ -32,20 +32,17 @@ import { renderPage } from './lib/markdown.mjs';
 import { parseArgs, loadSettings, resolveToday } from './lib/settings.mjs';
 import { isLocalTime } from './lib/schedule.mjs';
 import { setOutput } from './lib/output.mjs';
+import { GRAPH, GraphError, errorCode, checkCreds as checkGraphCreds, graphCall as call, getToken as graphToken } from './lib/graph-auth.mjs';
 
-const GRAPH = 'https://graph.microsoft.com/v1.0';
+const checkCreds = (c) => checkGraphCreds(c, 'SP');
+const getToken = (ctx) => graphToken(ctx, ctx.creds);
+
 export const ROOT_FOLDER = 'team-brain';
 const SP_HOUR = 3;
-const TENANT = /^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$/;
-const CLIENT_ID = /^[A-Za-z0-9-]{8,64}$/;
 const DRIVE_ID = /^[A-Za-z0-9!_.,-]{1,200}$/;
 const GROUP_ID = /^[A-Za-z0-9-]{8,64}$/;
-const SAFE_CODE = /^[A-Za-z0-9_.-]{1,64}$/;
 // Characters SharePoint does not allow in a file or folder name, plus leading/trailing space or a trailing dot.
 const BAD_NAME = /["*:<>?/\\|\u0000-\u001f]|^\s|\s$|\.$/;
-const RETRY_STATUS = new Set([429, 503, 504]);
-
-class GraphError extends Error {}
 
 const enc = (path) => path.split('/').map(encodeURIComponent).join('/');
 const dirOf = (p) => p.split('/').slice(0, -1).join('/');
@@ -122,50 +119,6 @@ export function planPublish(root, { access = {}, privateSite = false } = {}) {
     groups: scope === 'company' ? groups : groups.filter((g) => access[g].includes(scope)),
   }));
   return { files, scopes, warnings, restricted, privateSite: true, blocked: null };
-}
-
-function checkCreds(c = {}) {
-  if (typeof c.tenantId !== 'string' || !TENANT.test(c.tenantId)) throw new Error('SP_TENANT_ID is missing or not a tenant id or domain name');
-  if (typeof c.clientId !== 'string' || !CLIENT_ID.test(c.clientId)) throw new Error('SP_CLIENT_ID is missing or not an application (client) id');
-  if (typeof c.clientSecret !== 'string' || c.clientSecret === '') throw new Error('SP_CLIENT_SECRET is missing');
-}
-
-function errorCode(body) {
-  const code = typeof body?.error === 'string' ? body.error : body?.error?.code;
-  return typeof code === 'string' && SAFE_CODE.test(code) ? code : 'unknown';
-}
-
-/** One HTTP call with retries for throttling. Errors say what failed, the status and the code. */
-async function call(ctx, what, method, url, { headers = {}, body, allow = [] } = {}) {
-  for (let attempt = 1; ; attempt++) {
-    let res;
-    try {
-      res = await ctx.fetch(url, { method, headers, body, signal: AbortSignal.timeout(60000) });
-    } catch {
-      throw new GraphError(`${what} failed: network error`);
-    }
-    if (RETRY_STATUS.has(res.status) && attempt < 4) {
-      const ra = Number.parseInt(res.headers?.get?.('retry-after') ?? '', 10);
-      await ctx.sleep((Number.isFinite(ra) && ra >= 0 ? Math.min(ra, 60) : 2 ** attempt) * 1000);
-      continue;
-    }
-    let json = null;
-    try { json = await res.json(); } catch { json = null; }
-    if (res.ok || allow.includes(res.status)) return { status: res.status, json };
-    throw new GraphError(`${what} failed: HTTP ${res.status} ${errorCode(json)}`);
-  }
-}
-
-async function getToken(ctx) {
-  const { tenantId, clientId, clientSecret } = ctx.creds;
-  const body = new URLSearchParams({
-    client_id: clientId, client_secret: clientSecret, scope: 'https://graph.microsoft.com/.default', grant_type: 'client_credentials',
-  }).toString();
-  const { json } = await call(ctx, 'Sign-in to Microsoft Entra', 'POST', `https://login.microsoftonline.com/${tenantId}/oauth2/v2.0/token`, {
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body,
-  });
-  if (typeof json?.access_token !== 'string' || json.access_token === '') throw new GraphError('Sign-in to Microsoft Entra failed: no access token');
-  return json.access_token;
 }
 
 async function ensureFolder(ctx, path) {

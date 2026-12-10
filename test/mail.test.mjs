@@ -81,6 +81,17 @@ test('sendMail: signs in once, posts to the shared mailbox with saveToSentItems 
   assert.ok(!send.url.includes(SECRET));
 });
 
+test('sendMail: a 503 or 504 is not retried (Graph may have accepted the message), only 429 is', async () => {
+  for (const status of [503, 504]) {
+    const fg = createFakeGraph({ mailbox: MAILBOX, failures: { sendmail: [{ status }] } });
+    const m = createMailer({ mailbox: MAILBOX, creds, fetch: fg.fetch, sleep: noSleep });
+    const err = await m.sendMail({ to: 'ana@bluebird.example', subject: 'x', html: 'y' }).then(() => null, (e) => e);
+    assert.equal(err.message, `Sending an email failed: HTTP ${status}`);
+    assert.equal(fg.calls.filter((c) => c.kind === 'sendmail').length, 1);
+    assert.equal(fg.sent.length, 0);
+  }
+});
+
 test('sendMail: errors carry the status only (never the body or a secret); throttling is retried', async () => {
   const fg = createFakeGraph({ mailbox: MAILBOX, failures: { sendmail: [{ status: 429, headers: { 'retry-after': '1' } }, { status: 403, body: { error: { code: 'ErrorAccessDenied', message: `secret-looking ${SECRET}` } } }] } });
   const waits = [];
@@ -152,10 +163,66 @@ function emailFixture() {
 }
 const codeOf = (subject) => parseSubject(subject).code;
 
-test('settings: email mode needs a valid mailbox, else Teams', () => {
+test('settings: email mode with its mailbox and the admin address', () => {
   const fx = emailFixture();
   assert.deepEqual(loadSettings(fx.root).notices, { channel: 'email', mailbox: MAILBOX });
   assert.equal(loadSettings(fx.root).adminEmail, 'jane@bluebird.example');
+});
+
+const editConfig = (root, fn) => {
+  const file = join(root, '.team-brain/config.json');
+  writeFileSync(file, `${JSON.stringify(fn(JSON.parse(readFileSync(file, 'utf8'))), null, 2)}\n`);
+};
+
+test('email mode with a bad mailbox stays email mode: a loud warning, nothing sent, nothing to Teams', async () => {
+  const fx = emailFixture();
+  editConfig(fx.root, (c) => ({ ...c, notices: { channel: 'email', mailbox: 'not-an-address' } }));
+  assert.deepEqual(loadSettings(fx.root).notices, { channel: 'email', mailbox: '' });
+  const calls = [];
+  const fetch = async (u) => { calls.push(String(u)); throw new Error('no network'); };
+  const logs = [];
+  const r = await notify(fx.root, { night: NIGHT, env: fx.env, webhookUrl: 'https://hooks.bluebird.example/x', fetch, log: (l) => logs.push(l) });
+  assert.deepEqual(r.emails, []);
+  assert.deepEqual(r.cards, []);
+  assert.equal(calls.length, 0, 'no Teams post, no Graph call');
+  assert.match(logs.join('\n'), /^::warning::notices\.channel is email but notices\.mailbox is not a valid email address/m);
+  const d = makeDigestRepo();
+  editConfig(d.root, (c) => ({ ...c, notices: { channel: 'email', mailbox: 'bad' } }));
+  const dl = [];
+  const dr = await runDigest(d.root, { env: { ...d.gh.env, ...MAIL_ENV }, now: DIGEST_NOW, webhookUrl: 'https://hooks.bluebird.example/x', repoUrl: 'https://github.example/bluebird/brain/issues', fetch, log: (l) => dl.push(l) });
+  assert.equal(dr.posted, false);
+  assert.equal(calls.length, 0);
+  assert.match(dl.join('\n'), /notices\.mailbox is not a valid email address/);
+  // The sweep adds no nudge-due label and emails nothing.
+  fx.gh.setNow(daysLater(3).toISOString());
+  const sl = [];
+  const sr = await sweep(fx.root, { ...opts(fx), env: fx.env, now: daysLater(3), today: daysLater(3).toISOString().slice(0, 10), fetch, log: (l) => sl.push(l) });
+  assert.deepEqual(sr.emailed, []);
+  assert.ok(!fx.gh.labels(2).includes('nudge-due'));
+  assert.match(sl.join('\n'), /notices\.mailbox is not a valid email address/);
+});
+
+test('notify (email) dry run: says what it would send, sends nothing and writes no marker', async () => {
+  const fx = emailFixture();
+  const calls = [];
+  const logs = [];
+  const before = fx.gh.state().issues.map((i) => i.comments.length);
+  const r = await notify(fx.root, { night: NIGHT, env: fx.gh.env, dryRun: true, fetch: async (u) => { calls.push(String(u)); throw new Error('no network'); }, log: (l) => logs.push(l) });
+  assert.equal(calls.length, 0);
+  assert.deepEqual(r.emails.map((e) => [e.kind, e.issue]), [['refused', null], ['fyi', 1], ['request', 2]]);
+  assert.ok(logs.some((l) => /^Would email ana@bluebird\.example: \[team-brain #2 /.test(l)));
+  assert.deepEqual(fx.gh.state().issues.map((i) => i.comments.length), before, 'no comment written');
+  assert.deepEqual(sentCodes(fx.gh.issue(2).comments, BOT), []);
+  assert.deepEqual(sentCodes(fx.gh.issue(1).comments, BOT), []);
+});
+
+test('notify (email): a waiting change that is no longer pending gets no request', async () => {
+  const fx = emailFixture();
+  fx.gh.update((s) => { const i = s.issues.find((x) => x.number === 2); i.labels = i.labels.filter((l) => l.name !== 'pending-approval'); });
+  const fg = createFakeGraph({ mailbox: MAILBOX });
+  const r = await notify(fx.root, { night: NIGHT, env: fx.env, fetch: fg.fetch, sleep: noSleep, log: () => {} });
+  assert.deepEqual(r.emails.map((e) => e.kind), ['refused', 'fyi']);
+  assert.deepEqual(readMarkers(fx.gh.issue(2).comments, 'email-request'), []);
 });
 
 test('notify (email): refused alert to the admin, one request per waiting change, one FYI per merged change; no Teams', async () => {
@@ -241,6 +308,23 @@ test('sweep (email): a failed reminder writes no nudge block, so the next run tr
   const r2 = await run(4);
   assert.deepEqual(r2.emailed, [2]);
   assert.match(fg.sent.at(-1).content, /waiting 4 days/);
+});
+
+test('digest (email): MAIL_* missing or a bad admin address sends nothing and says why', async () => {
+  const { root, gh } = makeDigestRepo();
+  editConfig(root, (c) => ({ ...c, notices: { channel: 'email', mailbox: MAILBOX } }));
+  const fg = createFakeGraph({ mailbox: MAILBOX });
+  const base = { now: DIGEST_NOW, repoUrl: 'https://github.example/bluebird/brain/issues', fetch: fg.fetch, sleep: noSleep };
+  const l1 = [];
+  const r1 = await runDigest(root, { ...base, env: gh.env, log: (l) => l1.push(l) });
+  assert.equal(r1.posted, false);
+  assert.match(l1.join('\n'), /MAIL_TENANT_ID, MAIL_CLIENT_ID, MAIL_CLIENT_SECRET is not set/);
+  editConfig(root, (c) => ({ ...c, admin: { ...c.admin, email: 'nobody' } }));
+  const l2 = [];
+  const r2 = await runDigest(root, { ...base, env: { ...gh.env, ...MAIL_ENV }, log: (l) => l2.push(l) });
+  assert.equal(r2.posted, false);
+  assert.match(l2.join('\n'), /admin\.email is not a valid address/);
+  assert.equal(fg.sent.length, 0);
 });
 
 test('digest (email): emailed to the admin, not posted to Teams', async () => {

@@ -33,7 +33,7 @@ import { CONFIG_PATH } from './lib/config.mjs';
 import { listIssues, TIMED_OUT_LABEL } from './lib/approvals.mjs';
 import { refusedEntries } from './lib/refused.mjs';
 import { fillCard, postCard } from './lib/cards.mjs';
-import { createMailer, mailCreds, missingMailSecrets, digestEmail } from './lib/mail.mjs';
+import { createMailer, mailCreds, mailProblem, digestEmail } from './lib/mail.mjs';
 import { isEditorWindow, localWeekday, zonedTime } from './lib/schedule.mjs';
 import { runFiles } from './lib/runs.mjs';
 import { setOutput } from './lib/output.mjs';
@@ -143,7 +143,6 @@ function changeLine(c) {
 
 const short = (p) => p.replace(/^departments\//, '');
 
-/** The filled digest card. `repoUrl` is the https address the button opens. */
 /** The two short summary lines the card and the email share. */
 function summaries(d) {
   const changed = Object.entries(d.changes).map(([scope, c]) => [scope, changeLine(c)]).filter(([, l]) => l);
@@ -156,6 +155,7 @@ function summaries(d) {
 /** The digest email for the admin: { subject, html }. */
 export const digestMail = (d, { repoUrl }) => digestEmail(d, { repoUrl, ...summaries(d) });
 
+/** The filled digest card. `repoUrl` is the https address the button opens. */
 export function digestCard(d, { repoUrl }) {
   const { changesSummary, staleSummary } = summaries(d);
   return fillCard('digest', {
@@ -208,8 +208,8 @@ export async function runDigest(root, { env = process.env, now = new Date(), tod
   if (settings.notices.channel === 'email') {
     const mail = digestMail(digest, { repoUrl: url });
     if (dryRun) { log(`Would email ${settings.adminEmail || 'the admin'}: ${mail.subject}`); log(md); return { digest, card, mail, posted: false }; }
-    const missing = missingMailSecrets(env);
-    if (missing.length) { log(`::warning::Email notices are on but ${missing.join(', ')} is not set; the digest was not emailed (see the job summary).`); return { digest, card, mail, posted: false }; }
+    const problem = mailProblem(settings, env, 'the digest (see the job summary)');
+    if (problem) { log(problem); return { digest, card, mail, posted: false }; }
     if (!settings.adminEmail) { log('::warning::admin.email is not a valid address; the digest was not emailed.'); return { digest, card, mail, posted: false }; }
     await createMailer({ mailbox: settings.notices.mailbox, creds: mailCreds(env), fetch, sleep }).sendMail({ to: settings.adminEmail, ...mail });
     log(`Digest for the week of ${digest.today} emailed to the admin.`);

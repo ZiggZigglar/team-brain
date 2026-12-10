@@ -30,7 +30,7 @@ import { fillCard, postCard } from './lib/cards.mjs';
 import { refusedEntries } from './lib/refused.mjs';
 import { viewIssue } from './lib/approvals.mjs';
 import { issueTitle, parseIssueBody } from './lib/issue-body.mjs';
-import { createMailer, mailCreds, missingMailSecrets, refusedEmail, requestEmail, fyiEmail, sentCodes, sendCodedEmail, safeMessage } from './lib/mail.mjs';
+import { createMailer, mailCreds, mailProblem, refusedEmail, requestEmail, fyiEmail, sentCodes, sendCodedEmail, safeMessage } from './lib/mail.mjs';
 import { loadSettings, resolveToday, parseArgs } from './lib/settings.mjs';
 import { isIsoDate } from './lib/dates.mjs';
 import { CONFIG_PATH } from './lib/config.mjs';
@@ -123,8 +123,8 @@ const championOf = (settings, department) => settings.departments.find((d) => d?
 export async function notifyByEmail(root, { record, night, settings, env, run, fetch, sleep, now = new Date(), log, dryRun = false }) {
   const emails = [];
   const done = { posted: 0, failed: 0, cards: [], emails };
-  const missing = missingMailSecrets(env);
-  if (!dryRun && missing.length) { log(`::warning::Email notices are on but ${missing.join(', ')} is not set; no email was sent.`); return done; }
+  const problem = mailProblem(settings, env, 'no email');
+  if (problem && (!dryRun || !settings.notices.mailbox)) { log(problem); return done; }
   const mailer = dryRun ? { sendMail: async () => ({ status: 0 }) } : createMailer({ mailbox: settings.notices.mailbox, creds: mailCreds(env), fetch, sleep });
   const bot = settings.approvals.botLogin;
   const fail = (what, e) => { done.failed++; log(`::warning::${what}: ${safeMessage(e)}`); };

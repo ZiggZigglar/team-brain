@@ -13,8 +13,8 @@ Power Automate:
 - **Refused alerts** to the admin (item ids and rule names only, never the text).
 - **The weekly digest** to the admin.
 
-Facts below were read from Microsoft Learn on 2026-12-10. Anything marked "(verify)" I could not
-confirm from the docs, so check it in your own tenant before relying on it.
+Facts below were read from Microsoft Learn on 2026-12-10. Anything marked "(verify)" could not be
+confirmed from the docs, so check it in your own tenant before relying on it.
 
 ## How replies are trusted
 
@@ -124,10 +124,18 @@ logs; a failed email shows only the HTTP status.
 
 ## Step 5: try it
 
-Run the "Weekly digest" workflow by hand (Actions, Weekly digest, Run workflow). The admin should
-get the digest email from the shared mailbox within a few minutes. If not, the run log names the
-HTTP status: 401 usually means a wrong tenant id, client id or secret; 403 usually means the
-mailbox limit in step 3 does not include the shared mailbox yet (or is still applying).
+First, a check with no side effects: the two test commands at the end of step 3 show whether the
+app can reach the shared mailbox (and nobody else's), without sending anything.
+
+Then, to see a real email: run the "Weekly digest" workflow by hand (Actions, Weekly digest, Run
+workflow). The admin should get the digest from the shared mailbox within a few minutes. **This
+uses up this week's digest:** the run records that the week's digest was sent, so the scheduled
+Monday digest skips this week. Do it early in the week if you want a fresh one next Monday.
+
+If no email arrives, the run log names the HTTP status: 401 usually means a wrong tenant id,
+client id or secret; 403 usually means the mailbox limit in step 3 does not include the shared
+mailbox yet (or is still applying). A warning that `notices.mailbox` is not valid means the
+address in your config needs fixing; nothing is sent to Teams instead.
 
 ## Good to know
 

@@ -9,7 +9,7 @@ import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
 import { resolve } from 'node:path';
 import { parseArgs, HELP_TEXT } from '../lib/args.mjs';
-import { readAnswers, writeAnswers, ANSWERS_FILE, ANSWERS_EXTRA_KEYS, AUTH_MODES, validateConfig, applyDefaults } from '../lib/config.mjs';
+import { readAnswers, writeAnswers, ANSWERS_FILE, ANSWERS_EXTRA_KEYS, AUTH_MODES, NOTICE_CHANNELS, validateConfig, applyDefaults } from '../lib/config.mjs';
 import {
   Context, checkPrerequisites, fullName, ensureRepo, ensureWorkdir, commitAll, finishRepo, ensureLabels, ensureVariable,
   ensureSecrets, requiredSecrets, checkOwner, mergeDepartments, syncMainRepo, syncInboxRepo, normalizeDepartments, readExistingConfig, resolveDir,
@@ -99,7 +99,11 @@ async function interview(p, saved) {
   if (await p.yesNo('Publish approved notes to SharePoint?', d.sharepoint?.enabled ?? false)) {
     a.sharepoint = { ...(d.sharepoint ?? {}), enabled: true, siteId: await p.ask('  SharePoint site id?', d.sharepoint?.siteId), driveId: await p.ask('  Document library (drive) id?', d.sharepoint?.driveId) };
   } else if (d.sharepoint) a.sharepoint = { ...d.sharepoint, enabled: false };
-  const channel = (await p.ask('Send notices and approvals by Teams (Power Automate) or by email from one shared mailbox? (teams, email)', d.notices?.channel ?? 'teams')).toLowerCase();
+  let channel = '';
+  while (!NOTICE_CHANNELS.includes(channel)) {
+    if (channel) console.log(`  Please answer ${NOTICE_CHANNELS.join(' or ')}.`);
+    channel = (await p.ask('Send notices and approvals by Teams (Power Automate) or by email from one shared mailbox? (teams, email)', d.notices?.channel ?? 'teams')).trim().toLowerCase();
+  }
   if (channel === 'email') {
     a.notices = { channel: 'email', mailbox: await p.ask('  Shared mailbox address the emails come from (like brain@bluebird.example)?', d.notices?.mailbox) };
     a.teamsWebhook = false; // email mode sends every notice by email

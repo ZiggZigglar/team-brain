@@ -25,10 +25,11 @@ export function loadSettings(repoRoot = '.') {
     botLogin: typeof a.botLogin === 'string' && BOT_LOGIN.test(a.botLogin) ? a.botLogin : DEFAULT_BOT_LOGIN,
     admins: Array.isArray(a.admins) ? a.admins.filter((x) => typeof x === 'string' && LOGIN.test(x)) : [],
   };
-  // Email mode needs a usable mailbox; anything else falls back to Teams (the default).
+  // Email mode stays email mode even with a bad mailbox: mailbox is then '' and the tools warn and
+  // send nothing (never quietly switching to Teams). Any other channel value means Teams.
   const n = raw && typeof raw.notices === 'object' && raw.notices ? raw.notices : {};
   const mailbox = typeof n.mailbox === 'string' && EMAIL.test(n.mailbox) ? n.mailbox : '';
-  const notices = { channel: n.channel === 'email' && mailbox ? 'email' : 'teams', mailbox };
+  const notices = { channel: n.channel === 'email' ? 'email' : 'teams', mailbox };
   const admin = raw && typeof raw.admin === 'object' && raw.admin ? raw.admin : {};
   const adminEmail = typeof admin.email === 'string' && EMAIL.test(admin.email) ? admin.email : '';
   return { thresholds, timezone, departments, allowContactEmails, approvals, notices, adminEmail };
