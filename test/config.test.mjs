@@ -178,3 +178,13 @@ test('the answers file accepts setup-only fields and rejects typos', async () =>
   writeAnswers(join(dir, 'a.json'), ok);
   assert.throws(() => writeAnswers(join(dir, 'b.json'), { ...ok, mainRepos: 'x' }), /unknown field mainRepos/);
 });
+
+test('archive and log are reserved department names (the tools use those folder names)', () => {
+  for (const name of ['archive', 'log']) {
+    const c = applyDefaults({
+      ...minimal,
+      departments: [{ name, title: 'X', champion: { name: 'Sam Lee', email: 'sam@example.com' }, addedOn: '2026-12-01' }],
+    });
+    assert.ok(validateConfig(c).some((e) => new RegExp(`"${name}" is reserved`).test(e)), name);
+  }
+});

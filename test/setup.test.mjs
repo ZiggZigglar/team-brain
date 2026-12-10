@@ -384,7 +384,7 @@ test('add-department: bad names, reserved names and a missing setup are refused'
   assert.notEqual(r.status, 0);
   assert.match(r.out, /setup/);
   w.setup();
-  for (const name of ['company', 'Bad Name']) {
+  for (const name of ['company', 'archive', 'log', 'Bad Name']) {
     writeFileSync(f, JSON.stringify({ name, title: 'X', champion: { name: 'Ana Lee', email: 'ana.lee@bluebird.example' } }));
     r = w.run(ADD_DEPT, ['--answers', f]);
     assert.notEqual(r.status, 0, name);

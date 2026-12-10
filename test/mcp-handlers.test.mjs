@@ -264,3 +264,9 @@ test('blob cache skips blobs over 256 KB', async () => {
   await search({ query: 'wombat' }, ctx);
   assert.equal(blobs(), 2);
 });
+
+test('why archive is a reserved department name: search hides any path with an archive folder', async () => {
+  const fake = fakeGithub({ files: { ...notes, 'departments/archive/boxes.md': '- 2026-12-01 (Jane Doe, via MCP): Pallet quote boxes are blue.\n' } });
+  const r = await search({ query: 'pallet quote' }, makeCtx(fake));
+  assert.ok(!r.results.some((x) => x.path.startsWith('departments/archive/')));
+});

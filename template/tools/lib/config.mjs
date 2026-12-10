@@ -25,8 +25,14 @@ export const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 export const DEFAULT_BOT_LOGIN = 'github-actions';
 export const BOT_LOGIN = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}(\[bot\])?$/;
 const DEPT_NAME = /^[a-z0-9][a-z0-9-]*$/;
-// Folder names the tools use for something else: `company/` holds company-wide notes.
-const RESERVED_DEPARTMENTS = ['company'];
+// Folder names the tools use for something else: `company/` holds company-wide notes,
+// `archive/` holds struck lines (and is hidden from MCP search) and `log/` holds approval logs.
+export const RESERVED_DEPARTMENTS = ['company', 'archive', 'log'];
+const RESERVED_WHY = {
+  company: 'company-wide notes live in company/',
+  archive: 'archive/ folders hold struck lines and are hidden from search',
+  log: 'log/ folders hold approval logs',
+};
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isStr = (v) => typeof v === 'string' && v.trim() !== '';
@@ -102,7 +108,7 @@ export function validateConfig(c, { extraKeys = [] } = {}) {
       if (!isStr(d.name) || !DEPT_NAME.test(d.name)) {
         errors.push(`${p}.name must be lowercase letters, digits and dashes (got ${JSON.stringify(d.name)})`);
       } else if (RESERVED_DEPARTMENTS.includes(d.name)) {
-        errors.push(`${p}.name "${d.name}" is reserved (company-wide notes live in company/)`);
+        errors.push(`${p}.name "${d.name}" is reserved (${RESERVED_WHY[d.name]})`);
       } else if (seen.has(d.name)) {
         errors.push(`${p}.name "${d.name}" is a duplicate`);
       } else {
