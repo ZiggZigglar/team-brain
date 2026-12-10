@@ -518,3 +518,45 @@ test('add-department checks prerequisites first', () => {
   assert.match(r.out, /gh auth login/);
   assert.ok(!existsSync(join(w.main, 'departments/finance')));
 });
+
+// ---- fix round 2
+
+for (const [label, url] of [
+  ['an ssh host alias', 'git@github-work:other/repo.git'],
+  ['ssh.github.com naming another repo', 'ssh://git@ssh.github.com:443/other/repo.git'],
+  ['a gitlab origin', 'https://gitlab.com/bluebird/brain.git'],
+  ['an ssh host alias even for the right repo path', 'git@github-work:bluebird/brain.git'],
+]) {
+  test(`origin check refuses ${label}`, () => {
+    const w = world();
+    mkdirSync(w.main, { recursive: true });
+    spawnSync('git', ['init', '-q', w.main]);
+    spawnSync('git', ['remote', 'add', 'origin', url], { cwd: w.main });
+    const r = w.setup();
+    assert.notEqual(r.status, 0);
+    assert.match(r.out, /not bluebird\/brain|is not a clone of bluebird\/brain/);
+  });
+}
+
+test('origin check accepts the exact repo over every GitHub URL form', () => {
+  for (const url of ['https://github.com/bluebird/brain.git', 'git@github.com:bluebird/brain.git', 'ssh://git@github.com/bluebird/brain', 'ssh://git@ssh.github.com:443/bluebird/brain.git', 'https://x-access-token@github.com/Bluebird/Brain']) {
+    const w = world();
+    mkdirSync(w.main, { recursive: true });
+    spawnSync('git', ['init', '-q', w.main]);
+    spawnSync('git', ['remote', 'add', 'origin', url], { cwd: w.main });
+    const r = w.setup();
+    assert.equal(r.status, 0, `${url}: ${r.out}`);
+  }
+});
+
+test('dry run says "would commit" only when something would change', () => {
+  const w = world();
+  assert.equal(w.setup().status, 0);
+  const r = w.setup({}, ['--dry-run']);
+  assert.equal(r.status, 0, r.out);
+  assert.ok(!/would commit/.test(r.out), r.out);
+  assert.ok(!/would push|would print the push command/.test(r.out));
+  put(w.main, 'tools/lint.mjs', '// tampered\n');
+  const r2 = w.setup({}, ['--dry-run']);
+  assert.match(r2.out, /would commit in .*brain: /);
+});

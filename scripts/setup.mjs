@@ -69,8 +69,9 @@ async function interview(p, saved) {
   a.departments = [];
   const old = new Map((d.departments ?? []).map((x) => [x.name, x]));
   console.log('Departments: enter a name per department, empty to finish.');
-  for (const o of d.departments ?? []) {
-    if (await p.yesNo(`Keep department ${o.name} (champion ${o.champion?.name})?`, true)) a.departments.push(o);
+  if ((d.departments ?? []).length) {
+    console.log(`Existing departments are always kept (remove one by hand if you must): ${d.departments.map((o) => o.name).join(', ')}`);
+    a.departments.push(...d.departments);
   }
   for (;;) {
     const name = await p.ask('Another department name (lowercase, like sales; Enter to finish)?');
@@ -176,8 +177,11 @@ async function main() {
 
   say('Commits');
   const id = answers.admin;
-  if (mainReady || args.dryRun) { commitAll(ctx, mainDir, 'Set up team-brain', id); finishRepo(ctx, mainDir, args.push); }
-  if (inboxReady || args.dryRun) { commitAll(ctx, inboxDir, 'Set up the Forms intake', id); finishRepo(ctx, inboxDir, args.push); }
+  for (const [ready, dir, msg] of [[mainReady, mainDir, 'Set up team-brain'], [inboxReady, inboxDir, 'Set up the Forms intake']]) {
+    if (!ready && !args.dryRun) continue;
+    const committed = commitAll(ctx, dir, msg, id);
+    if (!args.dryRun || committed) finishRepo(ctx, dir, args.push);
+  }
   prompter?.close();
 
   if (args.dryRun) { say('Dry run finished. Run again without --dry-run to apply.'); return 0; }
