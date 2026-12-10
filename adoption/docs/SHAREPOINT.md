@@ -39,12 +39,15 @@ one-time grant below. `privateSite` is explained under "Who can read it".
 
 - Each group gets **read** on the folders of its departments and on `team-brain/company/` (company
   notes are readable by everyone who can read anything, the same rule the MCP server uses).
-- A department that **no group maps to is not published at all** (the MCP server treats it as
+- The folder name `company` is reserved (`validateConfig` rejects a department with that name and the
+  publisher skips `departments/company/` with a warning). A department that **no group maps to is not published at all** (the MCP server treats it as
   readable by nobody), and the log says so.
 - The grant is `POST /drives/{driveId}/items/{itemId}/invite` with the group's object id,
   role `read`, `sendInvitation: false` (no email). It is set on the folder before any file goes
   in, and only when the group does not already have access (so a second run makes no grants).
-- **Revoking:** when a group is taken out of `access` (or out of a department), the next run
+- **Revoking, the real rule:** any direct read-only Entra group grant on a published folder that is not
+  in `config.access` for that folder is removed on every run, including one an admin added by hand.
+  The config is the source of truth: manage access only through config. When a group is taken out of `access` (or out of a department), the next run
   removes that group's direct, read-only grant on the folder. Only group grants are ever removed:
   never user grants, sharing links, inherited permissions, or grants with a role above read.
   `--dry-run` with the three SP_ variables set only reads from SharePoint and lists these removals.

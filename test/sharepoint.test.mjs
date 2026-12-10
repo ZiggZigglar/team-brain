@@ -336,3 +336,21 @@ test('CLI: gate answers by config and hour; dry run needs no network and no secr
   assert.equal(real.status, 1);
   assert.match(real.stderr, /SP_TENANT_ID/);
 });
+
+test('plan: departments/company is skipped with a warning and never reaches team-brain/company', () => {
+  const root = company({ access: {} });
+  put(root, 'departments/company/secret.md', `${fm()}# Secret\n`);
+  put(root, 'departments/company/INDEX.md', '# Index\n');
+  const plan = planPublish(root, { access: {} });
+  assert.ok(!plan.files.some((f) => f.source.startsWith('departments/company/')));
+  assert.ok(plan.warnings.some((w) => /departments\/company/.test(w) && /reserved/i.test(w)));
+  const restricted = planPublish(root, { access: { [G_SALES]: ['sales'] }, privateSite: true });
+  assert.ok(!restricted.files.some((f) => f.source.startsWith('departments/company/')));
+});
+
+test('dry run states the revocation rule', async () => {
+  const plan = planPublish(company(), { access: { [G_SALES]: ['sales'] }, privateSite: true });
+  const logs = [];
+  await publishToSharePoint(plan, { dryRun: true, driveId: 'drive-1', log: (l) => logs.push(l) });
+  assert.match(logs.join('\n'), /any direct read-only group grant not in config\.access is removed every run; manage access only through config/);
+});

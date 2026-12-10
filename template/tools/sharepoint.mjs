@@ -70,6 +70,7 @@ export function planPublish(root, { access = {}, privateSite = false } = {}) {
   }
   // Phase 1: the notes that will be published (active, usable names, readable by some group).
   const candidates = [];
+  let reserved = false;
   const consider = (source, scope, rel) => {
     const segments = rel.split('/');
     segments[segments.length - 1] = segments.at(-1).replace(/\.md$/i, '.html');
@@ -80,8 +81,10 @@ export function planPublish(root, { access = {}, privateSite = false } = {}) {
   };
   for (const source of listNoteFiles(root)) {
     const m = /^(company|departments\/([^/]+))\/(.+)$/.exec(source);
+    if (m[2] === 'company') { reserved = true; continue; }
     consider(source, m[2] ?? 'company', m[3]);
   }
+  if (reserved) warnings.push('Skipped departments/company: "company" is a reserved name (it would collide with the company-wide folder).');
   const noGroup = new Set();
   const kept = candidates.filter((c) => {
     if (!restricted || c.scope === 'company' || groups.some((g) => access[g].includes(c.scope))) return true;
@@ -93,7 +96,7 @@ export function planPublish(root, { access = {}, privateSite = false } = {}) {
   // Phase 2: department INDEX pages, then render. An INDEX never links to unpublished notes.
   const entries = [...kept];
   for (const d of listDepartments(root)) {
-    if (noGroup.has(d) || !existsSync(join(root, 'departments', d, 'INDEX.md'))) continue;
+    if (d === 'company' || noGroup.has(d) || !existsSync(join(root, 'departments', d, 'INDEX.md'))) continue;
     if (!kept.some((c) => c.scope === d)) continue;
     const before = candidates.length;
     consider(`departments/${d}/INDEX.md`, d, 'INDEX.md');
@@ -280,7 +283,7 @@ export async function publishToSharePoint(plan, { driveId, creds, fetch = global
       log(`Would create folder ${s.folder}`);
       if (!plan.restricted) continue;
       for (const g of s.groups) log(`Would give read access on ${s.folder} to group ${g}`);
-      log(`Would remove direct read-only group grants on ${s.folder} for groups not listed above (user, link, inherited and write grants are never touched)`);
+      log(`Revocation rule on ${s.folder}: any direct read-only group grant not in config.access is removed every run; manage access only through config (user, link, inherited and write grants are never touched).`);
     }
     for (const f of plan.files) log(`Would upload ${f.path} (from ${f.source})`);
     log(`Dry run: ${plan.files.length} files in ${plan.scopes.length} folders; nothing was sent.`);

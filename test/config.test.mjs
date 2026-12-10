@@ -143,3 +143,11 @@ test('sharepoint.privateSite must be true or false when given', () => {
   const bad = validateConfig(applyDefaults({ ...base, sharepoint: { ...base.sharepoint, privateSite: 'yes' } }));
   assert.ok(bad.some((e) => /sharepoint\.privateSite must be true or false/.test(e)));
 });
+
+test('a department may not be named company (the folder name is reserved for company notes)', () => {
+  const c = applyDefaults({
+    ...minimal,
+    departments: [{ name: 'company', title: 'Company', champion: { name: 'Sam Lee', email: 'sam@example.com' }, addedOn: '2026-12-01' }],
+  });
+  assert.ok(validateConfig(c).some((e) => /"company" is reserved/.test(e)));
+});
