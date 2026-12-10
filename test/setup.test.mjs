@@ -1,0 +1,412 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, statSync, symlinkSync } from 'node:fs';
+import { join, dirname, delimiter } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { tmp, put, get } from './helpers.mjs';
+import { installSetupGh } from './fake-gh-setup.mjs';
+import { AUTH_SETTINGS_DEFAULTS, authPlan, requiredSecrets, LABELS } from '../lib/brain-setup.mjs';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const SETUP = join(ROOT, 'scripts', 'setup.mjs');
+const ADD_DEPT = join(ROOT, 'scripts', 'add-department.mjs');
+const SECRET_VALUE = 'sk-test-VALUE-that-must-never-leak-123';
+
+function world({ repos = [] } = {}) {
+  const dir = tmp();
+  const gh = installSetupGh(dir, { repos });
+  const main = join(dir, 'work', 'brain');
+  const inbox = join(dir, 'work', 'brain-inbox');
+  const answers = {
+    company: 'Bluebird Freight Co.',
+    timezone: 'America/Chicago',
+    admin: { name: 'Jane Doe', email: 'jane.doe@bluebird.example' },
+    auth: 'anthropic-api-key',
+    org: 'bluebird',
+    mainRepo: 'bluebird/brain',
+    inboxRepo: 'bluebird/brain-inbox',
+    workdir: main,
+    inboxWorkdir: inbox,
+    departments: [
+      { name: 'sales', title: 'Sales', champion: { name: 'Marco Diaz', email: 'marco.diaz@bluebird.example' } },
+      { name: 'support', title: 'Support', champion: { name: 'Priya Shah', email: 'priya.shah@bluebird.example' } },
+    ],
+    approvals: { serviceAccount: '', admins: ['jane-doe'], botLogin: 'github-actions' },
+  };
+  const w = { dir, gh, main, inbox, answers };
+  w.writeAnswers = (extra = {}) => { const f = join(dir, 'answers.json'); writeFileSync(f, JSON.stringify({ ...answers, ...extra }, null, 2)); return f; };
+  w.run = (script, args, env = {}) => {
+    const r = spawnSync(process.execPath, [script, ...args], { cwd: dir, env: { ...gh.env, ...env }, encoding: 'utf8' });
+    return { status: r.status, out: r.stdout + r.stderr, stdout: r.stdout, stderr: r.stderr };
+  };
+  w.setup = (extra = {}, args = [], env = { ANTHROPIC_API_KEY: SECRET_VALUE, TEAM_BRAIN_INBOX_TOKEN: 'ghp_inbox_token_value_xyz' }) =>
+    w.run(SETUP, ['--answers', w.writeAnswers(extra), ...args], env);
+  return w;
+}
+
+function snapshot(root) {
+  const out = {};
+  const walk = (d) => {
+    for (const n of readdirSync(d)) {
+      if (n === '.git') continue;
+      const p = join(d, n);
+      if (statSync(p).isDirectory()) walk(p); else out[p] = readFileSync(p, 'utf8');
+    }
+  };
+  if (existsSync(root)) walk(root);
+  return out;
+}
+const gitLog = (cwd) => spawnSync('git', ['log', '--oneline'], { cwd, encoding: 'utf8' }).stdout.trim().split('\n').filter(Boolean);
+
+test('first run creates repos, labels, secrets and files; nothing is pushed', () => {
+  const w = world();
+  const r = w.setup();
+  assert.equal(r.status, 0, r.out);
+  const s = w.gh.state();
+  assert.deepEqual(s.repos.sort(), ['bluebird/brain', 'bluebird/brain-inbox']);
+  const created = s.calls.filter((c) => c[0] === 'repo' && c[1] === 'create');
+  assert.equal(created.length, 2);
+  for (const c of created) assert.ok(c.includes('--private'));
+  assert.deepEqual([...s.labels['bluebird/brain']].sort(), [...LABELS.map((l) => l.name), 'dept:sales', 'dept:support'].sort());
+  assert.deepEqual(s.secrets['bluebird/brain'].sort(), ['ANTHROPIC_API_KEY', 'TEAM_BRAIN_INBOX_TOKEN']);
+  assert.equal(s.variables['bluebird/brain'].TEAM_BRAIN_INBOX_REPO, 'bluebird/brain-inbox');
+  // values arrive only through stdin
+  assert.equal(s.secretValues['bluebird/brain ANTHROPIC_API_KEY'], SECRET_VALUE);
+  assert.ok(!JSON.stringify(s.calls).includes(SECRET_VALUE));
+  // files
+  assert.ok(existsSync(join(w.main, 'tools/lint.mjs')));
+  assert.ok(existsSync(join(w.main, 'company/README.md')));
+  assert.match(get(w.main, 'departments/sales/RULES.md'), /# Sales rules\n\nChampion: Marco Diaz/);
+  assert.ok(existsSync(join(w.main, 'departments/support/log/.gitkeep')));
+  assert.ok(!existsSync(join(w.main, 'department')));
+  const cfg = JSON.parse(get(w.main, '.team-brain/config.json'));
+  assert.equal(cfg.departments.length, 2);
+  assert.match(cfg.departments[0].addedOn, /^\d{4}-\d{2}-\d{2}$/);
+  for (const k of ['mainRepo', 'inboxRepo', 'org', 'workdir', 'inboxWorkdir']) assert.ok(!(k in cfg), k);
+  assert.ok(existsSync(join(w.inbox, '.github/workflows/forms-intake.yml')));
+  assert.ok(existsSync(join(w.inbox, 'forms-intake.mjs')));
+  assert.ok(existsSync(join(w.dir, 'team-brain.config.json')));
+  // local commits, push command printed
+  assert.equal(gitLog(w.main).length, 1);
+  assert.equal(gitLog(w.inbox).length, 1);
+  assert.match(r.out, /git -C .* push -u origin HEAD/);
+  assert.match(r.out, /Power Automate/);
+});
+
+test('rerun with the same answers makes no create calls and no file changes', () => {
+  const w = world();
+  assert.equal(w.setup().status, 0);
+  const before = { main: snapshot(w.main), inbox: snapshot(w.inbox), answers: readFileSync(join(w.dir, 'team-brain.config.json'), 'utf8') };
+  const logs = [gitLog(w.main), gitLog(w.inbox)];
+  const mark = w.gh.mark();
+  const r = w.setup();
+  assert.equal(r.status, 0, r.out);
+  assert.deepEqual(w.gh.since(mark).filter(([c, s]) => ['create', 'clone', 'set'].includes(s) && c !== 'secret'), []);
+  assert.deepEqual(w.gh.since(mark).filter(([c, s]) => c === 'secret' && s === 'set'), []);
+  assert.deepEqual(snapshot(w.main), before.main);
+  assert.deepEqual(snapshot(w.inbox), before.inbox);
+  assert.deepEqual([gitLog(w.main), gitLog(w.inbox)], logs);
+  assert.match(r.out, /already/);
+});
+
+test('company-edited notes are kept; tools and workflows are refreshed', () => {
+  const w = world();
+  w.setup();
+  put(w.main, 'departments/sales/overview.md', 'EDITED BY SALES\n');
+  put(w.main, 'departments/sales/RULES.md', 'MY RULES\n');
+  put(w.main, 'company/README.md', 'COMPANY EDIT\n');
+  put(w.main, 'departments/sales/log/2026-12-01.md', 'log\n');
+  put(w.main, 'tools/lint.mjs', '// tampered\n');
+  put(w.main, '.github/workflows/sweep.yml', '# tampered\n');
+  const r = w.setup();
+  assert.equal(r.status, 0, r.out);
+  assert.equal(get(w.main, 'departments/sales/overview.md'), 'EDITED BY SALES\n');
+  assert.equal(get(w.main, 'departments/sales/RULES.md'), 'MY RULES\n');
+  assert.equal(get(w.main, 'company/README.md'), 'COMPANY EDIT\n');
+  assert.equal(get(w.main, 'departments/sales/log/2026-12-01.md'), 'log\n');
+  assert.equal(get(w.main, 'tools/lint.mjs'), readFileSync(join(ROOT, 'template/tools/lint.mjs'), 'utf8'));
+  assert.equal(get(w.main, '.github/workflows/sweep.yml'), readFileSync(join(ROOT, 'template/.github/workflows/sweep.yml'), 'utf8'));
+});
+
+test('a rerun keeps each department addedOn from the repo config', () => {
+  const w = world();
+  w.setup();
+  const cfgPath = join(w.main, '.team-brain/config.json');
+  const cfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
+  cfg.departments[0].addedOn = '2026-01-05';
+  writeFileSync(cfgPath, JSON.stringify(cfg, null, 2) + '\n');
+  rmAnswers(w);
+  w.setup();
+  assert.equal(JSON.parse(get(w.main, '.team-brain/config.json')).departments[0].addedOn, '2026-01-05');
+});
+function rmAnswers(w) { spawnSync('rm', ['-f', join(w.dir, 'team-brain.config.json')]); }
+
+test('workflow cron lines follow the company timezone (standard and daylight time)', () => {
+  const w = world();
+  w.setup();
+  const nightly = get(w.main, '.github/workflows/nightly-editor.yml');
+  assert.match(nightly, /- cron: '5 7 \* \* \*'/);
+  assert.match(nightly, /- cron: '5 8 \* \* \*'/);
+  assert.ok(!/^\s*- cron:.*TEAM-BRAIN/m.test(nightly));
+  const sp = get(w.main, '.github/workflows/sharepoint.yml');
+  assert.match(sp, /- cron: '35 8 \* \* \*'/);
+  assert.match(sp, /- cron: '35 9 \* \* \*'/);
+  const dg = get(w.main, '.github/workflows/digest.yml');
+  assert.match(dg, /- cron: '5 13 \* \* 1'/);
+  assert.match(dg, /- cron: '5 14 \* \* 1'/);
+});
+
+const MODES = {
+  'anthropic-api-key': { secrets: ['ANTHROPIC_API_KEY'], inputs: ['anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}'], oidc: false },
+  'claude-oauth-token': { secrets: ['CLAUDE_CODE_OAUTH_TOKEN'], inputs: ['claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}'], oidc: false },
+  bedrock: {
+    secrets: ['AWS_ROLE_TO_ASSUME'], inputs: ['use_bedrock: "true"'], oidc: true,
+    steps: ['aws-actions/configure-aws-credentials@v4', 'role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}', 'aws-region: eu-west-1'],
+    settings: { awsRegion: 'eu-west-1' },
+  },
+  vertex: {
+    secrets: ['GCP_WORKLOAD_IDENTITY_PROVIDER', 'GCP_SERVICE_ACCOUNT'], inputs: ['use_vertex: "true"'], oidc: true,
+    steps: ['google-github-actions/auth@v2', 'workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}', 'service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}',
+      'ANTHROPIC_VERTEX_PROJECT_ID=bluebird-ai', 'CLOUD_ML_REGION=us-east5'],
+    settings: { gcpProject: 'bluebird-ai', gcpRegion: 'us-east5' },
+  },
+  foundry: {
+    secrets: ['AZURE_CLIENT_ID', 'AZURE_TENANT_ID', 'AZURE_SUBSCRIPTION_ID'], inputs: ['use_foundry: "true"'], oidc: true,
+    steps: ['azure/login@v2', 'client-id: ${{ secrets.AZURE_CLIENT_ID }}', 'tenant-id: ${{ secrets.AZURE_TENANT_ID }}', 'subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}',
+      'ANTHROPIC_FOUNDRY_BASE_URL=https://bluebird-ai.services.ai.azure.example'],
+    settings: { foundryBaseUrl: 'https://bluebird-ai.services.ai.azure.example' },
+  },
+};
+
+for (const [mode, spec] of Object.entries(MODES)) {
+  test(`auth mode ${mode}: right secrets, inputs and steps`, () => {
+    const w = world();
+    const env = { TEAM_BRAIN_INBOX_TOKEN: 'inbox-token-value-9' };
+    for (const s of spec.secrets) env[s] = `value-of-${s}`;
+    const r = w.setup({ auth: mode, authSettings: spec.settings ?? {} }, [], env);
+    assert.equal(r.status, 0, r.out);
+    assert.deepEqual(w.gh.state().secrets['bluebird/brain'].sort(), [...spec.secrets, 'TEAM_BRAIN_INBOX_TOKEN'].sort());
+    const wf = get(w.main, '.github/workflows/nightly-editor.yml');
+    const live = wf.split('\n').filter((l) => !l.trimStart().startsWith('#')).join('\n');
+    for (const x of spec.inputs) assert.ok(wf.includes(x), x);
+    for (const x of spec.steps ?? []) assert.ok(wf.includes(x), x);
+    assert.ok(!/^\s*# TEAM-BRAIN:AUTH-(STEPS|INPUTS)\s*$/m.test(wf));
+    assert.equal(/^  id-token: write$/m.test(wf), spec.oidc, 'id-token only for OIDC modes');
+    // only the chosen mode's inputs
+    for (const [other, o] of Object.entries(MODES)) {
+      if (other === mode) continue;
+      for (const x of o.inputs) assert.ok(!live.includes(x), `${other} leaked into ${mode}`);
+    }
+    for (const v of Object.values(w.gh.state().secretValues)) assert.ok(!wf.includes(v));
+  });
+}
+
+test('authPlan and requiredSecrets are consistent', () => {
+  assert.deepEqual(requiredSecrets({ auth: 'bedrock', sharepoint: { enabled: true }, teamsWebhook: true }),
+    ['AWS_ROLE_TO_ASSUME', 'TEAM_BRAIN_INBOX_TOKEN', 'TEAMS_WEBHOOK_URL', 'SP_TENANT_ID', 'SP_CLIENT_ID', 'SP_CLIENT_SECRET']);
+  assert.equal(authPlan('anthropic-api-key', {}).oidc, false);
+  assert.equal(AUTH_SETTINGS_DEFAULTS.awsRegion, 'us-east-1');
+  assert.throws(() => authPlan('vertex', { gcpProject: 'bad project; rm -rf', gcpRegion: 'us-east5' }), /gcpProject/);
+});
+
+test('sharepoint and Teams answers add their secrets', () => {
+  const w = world();
+  const env = { ANTHROPIC_API_KEY: 'a', TEAM_BRAIN_INBOX_TOKEN: 'b', TEAMS_WEBHOOK_URL: 'https://hooks.example/abc', SP_TENANT_ID: 't', SP_CLIENT_ID: 'c', SP_CLIENT_SECRET: 's' };
+  const r = w.setup({ teamsWebhook: true, sharepoint: { enabled: true, siteId: 'site-1', driveId: 'drive-1' } }, [], env);
+  assert.equal(r.status, 0, r.out);
+  assert.deepEqual(w.gh.state().secrets['bluebird/brain'].sort(), ['ANTHROPIC_API_KEY', 'SP_CLIENT_ID', 'SP_CLIENT_SECRET', 'SP_TENANT_ID', 'TEAMS_WEBHOOK_URL', 'TEAM_BRAIN_INBOX_TOKEN']);
+  assert.equal(JSON.parse(get(w.main, '.team-brain/config.json')).sharepoint.siteId, 'site-1');
+});
+
+test('a missing secret value is skipped with a reminder, not an error', () => {
+  const w = world();
+  const r = w.setup({}, [], {});
+  assert.equal(r.status, 0, r.out);
+  assert.deepEqual(w.gh.state().secrets['bluebird/brain'] ?? [], []);
+  assert.match(r.out, /ANTHROPIC_API_KEY.*not set/);
+  assert.match(r.out, /gh secret set ANTHROPIC_API_KEY --repo bluebird\/brain/);
+  // a later run with the values sets them
+  const r2 = w.setup();
+  assert.equal(r2.status, 0);
+  assert.equal(w.gh.state().secrets['bluebird/brain'].length, 2);
+});
+
+test('secret values never appear in output or in any written file', () => {
+  const w = world();
+  const r = w.setup();
+  assert.ok(!r.out.includes(SECRET_VALUE));
+  assert.ok(!r.out.includes('ghp_inbox_token_value_xyz'));
+  for (const root of [w.main, w.inbox]) for (const text of Object.values(snapshot(root))) {
+    assert.ok(!text.includes(SECRET_VALUE) && !text.includes('ghp_inbox_token_value_xyz'));
+  }
+  assert.ok(!readFileSync(join(w.dir, 'team-brain.config.json'), 'utf8').includes(SECRET_VALUE));
+  const log = spawnSync('git', ['log', '-p'], { cwd: w.main, encoding: 'utf8' }).stdout;
+  assert.ok(!log.includes(SECRET_VALUE));
+});
+
+test('existing repos are not created again', () => {
+  const w = world({ repos: ['bluebird/brain', 'bluebird/brain-inbox'] });
+  const r = w.setup();
+  assert.equal(r.status, 0, r.out);
+  assert.equal(w.gh.calls().filter((c) => c[0] === 'repo' && c[1] === 'create').length, 0);
+  assert.equal(w.gh.calls().filter((c) => c[0] === 'repo' && c[1] === 'clone').length, 2);
+});
+
+test('--dry-run prints every action and changes nothing', () => {
+  const w = world();
+  const r = w.setup({}, ['--dry-run']);
+  assert.equal(r.status, 0, r.out);
+  assert.deepEqual(w.gh.mutating(), []);
+  assert.ok(!existsSync(w.main) && !existsSync(w.inbox));
+  assert.ok(!existsSync(join(w.dir, 'team-brain.config.json')));
+  for (const x of [/would create .*bluebird\/brain\b/, /would create .*brain-inbox/, /would create label pending-approval/, /would create label dept:sales/, /would set secret ANTHROPIC_API_KEY/, /would write/, /dry run/i]) {
+    assert.match(r.out, x);
+  }
+  assert.ok(!r.out.includes(SECRET_VALUE));
+});
+
+test('--push pushes only to the given (local bare) remote', () => {
+  const w = world();
+  const bare = join(w.dir, 'origin.git');
+  const bareInbox = join(w.dir, 'origin-inbox.git');
+  for (const [b, wd] of [[bare, w.main], [bareInbox, w.inbox]]) {
+    spawnSync('git', ['init', '-q', '--bare', b]);
+    mkdirSync(wd, { recursive: true });
+    spawnSync('git', ['init', '-q', wd]);
+    spawnSync('git', ['remote', 'add', 'origin', b], { cwd: wd });
+  }
+  const r = w.setup({}, ['--push']);
+  assert.equal(r.status, 0, r.out);
+  const heads = spawnSync('git', ['for-each-ref', '--format=%(refname)'], { cwd: bare, encoding: 'utf8' }).stdout;
+  assert.match(heads, /refs\/heads\//);
+  // no gh clone because the working copy already existed
+  assert.equal(w.gh.calls().filter((c) => c[0] === 'repo' && c[1] === 'clone').length, 0);
+  // without --push the bare repo stays empty
+  const w2 = world();
+  const bare2 = join(w2.dir, 'o.git');
+  spawnSync('git', ['init', '-q', '--bare', bare2]);
+  mkdirSync(w2.main, { recursive: true });
+  spawnSync('git', ['init', '-q', w2.main]);
+  spawnSync('git', ['remote', 'add', 'origin', bare2], { cwd: w2.main });
+  w2.setup();
+  assert.equal(spawnSync('git', ['for-each-ref'], { cwd: bare2, encoding: 'utf8' }).stdout.trim(), '');
+});
+
+test('prerequisite failures give clear messages', () => {
+  let w = world();
+  w.gh.update((s) => { s.notLoggedIn = true; });
+  let r = w.setup();
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /gh auth login/);
+  assert.deepEqual(w.gh.mutating(), []);
+
+  w = world();
+  r = w.setup({ org: 'nosuchorg' });
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /nosuchorg/);
+  assert.match(r.out, /organization/i);
+
+  // gh missing: a PATH with node and git only
+  w = world();
+  const bin = join(w.dir, 'nogh');
+  mkdirSync(bin);
+  symlinkSync(process.execPath, join(bin, 'node'));
+  const gitPath = spawnSync('which', ['git'], { encoding: 'utf8' }).stdout.trim();
+  symlinkSync(gitPath, join(bin, 'git'));
+  r = w.setup({}, [], { PATH: bin });
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /GitHub CLI \(gh\) is not installed/);
+
+  // dry run still checks
+  w = world();
+  w.gh.update((s) => { s.notLoggedIn = true; });
+  r = w.setup({}, ['--dry-run']);
+  assert.notEqual(r.status, 0);
+});
+
+test('Node version check', async () => {
+  const { checkNodeVersion } = await import('../lib/brain-setup.mjs');
+  assert.equal(checkNodeVersion('22.18.0'), null);
+  assert.equal(checkNodeVersion('24.1.0'), null);
+  assert.match(checkNodeVersion('22.17.9'), /22\.18/);
+  assert.match(checkNodeVersion('20.11.0'), /22\.18/);
+});
+
+test('invalid answers are rejected before anything is created', () => {
+  const w = world();
+  const r = w.setup({ auth: 'carrier-pigeon' });
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /auth must be one of/);
+  assert.deepEqual(w.gh.mutating(), []);
+});
+
+test('--help prints usage', () => {
+  const w = world();
+  const r = w.run(SETUP, ['--help']);
+  assert.equal(r.status, 0);
+  assert.match(r.out, /--answers/);
+  assert.match(r.out, /--push/);
+});
+
+// ---- add-department
+
+test('add-department: adds folder, config entry, label and champion; rerun changes nothing', () => {
+  const w = world();
+  assert.equal(w.setup().status, 0);
+  const f = join(w.dir, 'dept.json');
+  writeFileSync(f, JSON.stringify({ name: 'finance', title: 'Finance', champion: { name: 'Ana Lee', email: 'ana.lee@bluebird.example' } }));
+  const r = w.run(ADD_DEPT, ['--answers', f]);
+  assert.equal(r.status, 0, r.out);
+  const cfg = JSON.parse(get(w.main, '.team-brain/config.json'));
+  const fin = cfg.departments.find((d) => d.name === 'finance');
+  assert.equal(fin.champion.name, 'Ana Lee');
+  assert.match(fin.addedOn, /^\d{4}-\d{2}-\d{2}$/);
+  assert.match(get(w.main, 'departments/finance/RULES.md'), /# Finance rules/);
+  assert.ok(w.gh.state().labels['bluebird/brain'].includes('dept:finance'));
+  assert.equal(gitLog(w.main).length, 2);
+  assert.ok(JSON.parse(get(w.dir, 'team-brain.config.json')).departments.some((d) => d.name === 'finance'));
+  const snap = snapshot(w.main);
+  const mark = w.gh.mark();
+  const r2 = w.run(ADD_DEPT, ['--answers', f]);
+  assert.equal(r2.status, 0, r2.out);
+  assert.deepEqual(snapshot(w.main), snap);
+  assert.equal(gitLog(w.main).length, 2);
+  assert.deepEqual(w.gh.since(mark).filter(([c, s]) => s === 'create'), []);
+  assert.match(r2.out, /already/);
+});
+
+test('add-department: bad names, reserved names and a missing setup are refused', () => {
+  const w = world();
+  const f = join(w.dir, 'dept.json');
+  writeFileSync(f, JSON.stringify({ name: 'finance', title: 'Finance', champion: { name: 'Ana Lee', email: 'ana.lee@bluebird.example' } }));
+  let r = w.run(ADD_DEPT, ['--answers', f]);
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /setup/);
+  w.setup();
+  for (const name of ['company', 'Bad Name']) {
+    writeFileSync(f, JSON.stringify({ name, title: 'X', champion: { name: 'Ana Lee', email: 'ana.lee@bluebird.example' } }));
+    r = w.run(ADD_DEPT, ['--answers', f]);
+    assert.notEqual(r.status, 0, name);
+  }
+});
+
+test('add-department --dry-run changes nothing', () => {
+  const w = world();
+  w.setup();
+  const f = join(w.dir, 'dept.json');
+  writeFileSync(f, JSON.stringify({ name: 'finance', title: 'Finance', champion: { name: 'Ana Lee', email: 'ana.lee@bluebird.example' } }));
+  const snap = snapshot(w.main);
+  const mark = w.gh.mark();
+  const r = w.run(ADD_DEPT, ['--answers', f, '--dry-run']);
+  assert.equal(r.status, 0, r.out);
+  assert.deepEqual(snapshot(w.main), snap);
+  assert.deepEqual(w.gh.since(mark).filter(([c, s]) => s === 'create'), []);
+  assert.match(r.out, /would/);
+});
+
+test('no em dashes in the setup scripts', () => {
+  for (const f of ['scripts/setup.mjs', 'scripts/add-department.mjs', 'lib/brain-setup.mjs', 'test/setup.test.mjs', 'test/fake-gh-setup.mjs']) {
+    assert.ok(!readFileSync(join(ROOT, f), 'utf8').includes(String.fromCharCode(0x2014)), f);
+  }
+});

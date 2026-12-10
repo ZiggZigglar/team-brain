@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { parseArgs, HELP_TEXT } from '../lib/args.mjs';
 
 test('no args gives defaults', () => {
-  assert.deepEqual(parseArgs([]), { answers: null, dryRun: false, help: false, rest: [] });
+  assert.deepEqual(parseArgs([]), { answers: null, dryRun: false, help: false, push: false, rest: [] });
 });
 
 test('--answers takes a value (space and = forms)', () => {
@@ -30,4 +30,9 @@ test('missing value and unknown flags throw readable errors', () => {
 
 test('help text mentions every option', () => {
   for (const f of ['--answers', '--dry-run', '--help']) assert.ok(HELP_TEXT.includes(f));
+});
+
+test('--push flag', () => {
+  assert.equal(parseArgs(['--push']).push, true);
+  assert.equal(parseArgs([]).push, false);
 });
