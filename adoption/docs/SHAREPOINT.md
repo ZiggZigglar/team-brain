@@ -4,7 +4,10 @@ team-brain can publish the approved notes to a SharePoint document library as pl
 one folder per department, so people who never open GitHub or Claude can still read them. It is
 a read-only copy. The notes in GitHub stay the source of truth, and nothing is ever read back.
 
-Turn it on with `sharepoint.enabled: true` in `.team-brain/config.json`. The workflow
+Turn it on with `sharepoint.enabled: true`: answer yes to the SharePoint question in setup (or
+set it in your setup answers, `team-brain.config.json`) and rerun setup, or edit
+`.team-brain/config.json` in the main repo directly (setup keeps a hand edit of a setting your
+answers leave out, and copies it into your answers). The workflow
 `.github/workflows/sharepoint.yml` then runs at 3 AM company time (an hour after the nightly
 editor) and can also be started by hand from the Actions tab.
 

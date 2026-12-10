@@ -40,9 +40,11 @@ the service account, which the editor does not do today.)
 1. Create a GitHub user for the flow, for example `bluebird-flow` (a real account, not a bot or
    app). Give it **Write** access to the main repo. Turn on 2FA and keep its password in your
    password manager.
-2. In `.team-brain/config.json` set `"approvals": { "serviceAccount": "bluebird-flow" }`
-   (optionally `"admins": ["your-github-login"]`). Until this is set, the repo ignores approval
-   labels and comments with setup instructions.
+2. Set `"approvals": { "serviceAccount": "bluebird-flow" }` (optionally
+   `"admins": ["your-github-login"]`) in your setup answers (`team-brain.config.json`) and rerun
+   setup, or edit `.team-brain/config.json` in the main repo directly: setup keeps that edit
+   when your answers leave `serviceAccount` empty, and copies it into your answers. Until this
+   is set, the repo ignores approval labels and comments with setup instructions.
 3. Branch protection on the default branch must allow `github-actions[bot]` to push (the
    approval workflow pushes approved changes with the built-in token). (verify) your org's rule.
 4. In Power Automate, create a GitHub **connection** signed in as `bluebird-flow`. Sign in

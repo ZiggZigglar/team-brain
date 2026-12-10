@@ -121,7 +121,7 @@ export function authorize(settings, sender) {
 /** Comment text for a refused actor. Names no secret; the login is sanitized. */
 export function refusalText(auth, sender) {
   if (auth.reason === 'no-service-account') {
-    return 'Approvals are not set up yet, so this label was ignored. An admin must set `approvals.serviceAccount` in `.team-brain/config.json` to the GitHub login the Power Automate flow signs in with (see power-automate/APPROVAL-FLOW.md). Then add the label again.';
+    return 'Approvals are not set up yet, so this label was ignored. An admin must set `approvals.serviceAccount` to the GitHub login the Power Automate flow signs in with: in the setup answers (`team-brain.config.json`) followed by a setup rerun, or directly in `.team-brain/config.json` (setup keeps that edit). See power-automate/APPROVAL-FLOW.md. Then add the label again.';
   }
   return `The label was added by \`${showLogin(sender)}\`, who is not allowed to approve or undo changes, so it was removed and nothing changed. Only the approval service account (and any admins listed in \`approvals.admins\`) count.`;
 }

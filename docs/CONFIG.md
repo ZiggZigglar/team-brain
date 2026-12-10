@@ -2,8 +2,12 @@
 
 Setup saves your answers in `team-brain.config.json` on your computer (gitignored) and writes
 the company part into the brain repo as `.team-brain/config.json`. Change settings in your
-answers file and rerun `node scripts/setup.mjs`; do not edit the repo copy, because reruns
-rewrite it. Every field below has a validator, so a typo is reported in plain words.
+answers file and rerun `node scripts/setup.mjs`. You may also edit these settings in the repo
+copy by hand: `approvals`, `sharepoint`, `allowContactEmails`, `thresholds`, `editor` and
+`access`. Setup and add-department keep a hand edit for any setting your answers leave out
+(missing or empty), print a warning naming it and copy it into your answers file, so from then
+on change it there. A setting your answers do have always wins. Every field below has a
+validator, so a typo is reported in plain words.
 
 ## Company settings (written to `.team-brain/config.json`)
 

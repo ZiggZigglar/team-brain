@@ -9,6 +9,7 @@ import { readAnswers, writeAnswers, ANSWERS_FILE, ANSWERS_EXTRA_KEYS, applyDefau
 import { todayIn } from '../lib/dates.mjs';
 import {
   Context, checkPrerequisites, fullName, ensureLabels, ensureDepartment, commitAll, finishRepo, deptLabel, configJson, resolveDir,
+  keepRepoSettings, keptMessage, mergeDepartments, readExistingConfig,
 } from '../lib/brain-setup.mjs';
 import { CONFIG_PATH } from '../lib/config.mjs';
 import { existsSync } from 'node:fs';
@@ -41,8 +42,9 @@ async function main() {
     for (const p of problems) say(`  - ${p}`);
     return 1;
   }
-  const saved = readAnswers();
-  if (!saved) throw new Error(`No ${ANSWERS_FILE} here. Run \`node scripts/setup.mjs\` first (in this same folder).`);
+  const savedRaw = readAnswers(ANSWERS_FILE, { raw: true });
+  if (!savedRaw) throw new Error(`No ${ANSWERS_FILE} here. Run \`node scripts/setup.mjs\` first (in this same folder).`);
+  const saved = applyDefaults(savedRaw);
   const mainRepo = fullName(saved.org, saved.mainRepo);
   const mainDir = resolveDir(saved.workdir, mainRepo);
   if (!existsSync(join(mainDir, '.git'))) throw new Error(`The main repo working copy ${mainDir} is missing. Run \`node scripts/setup.mjs\` first.`);
@@ -52,14 +54,19 @@ async function main() {
   else if (process.stdin.isTTY) input = await askDept();
   else throw new Error('No terminal to ask questions on. Pass --answers <file> instead.');
 
-  const existing = saved.departments.find((d) => d.name === input.name);
+  // Hand edits in the repo config (settings and departments the answers leave out) are kept.
+  const existingConfig = readExistingConfig(mainDir);
+  const keptSettings = keepRepoSettings(savedRaw, existingConfig);
+  if (keptSettings.kept.length) say(keptMessage(keptSettings.kept, ANSWERS_FILE));
+  const known = mergeDepartments(saved.departments, existingConfig).departments;
+  const existing = known.find((d) => d.name === input.name);
   const dept = existing ?? { name: input.name, title: input.title ?? input.name, champion: input.champion, addedOn: todayIn(saved.timezone) };
-  const next = existing ? saved : { ...saved, departments: [...saved.departments, dept] };
+  const next = { ...keptSettings.answers, departments: existing ? known : [...known, dept] };
   const errors = validateConfig(applyDefaults(next), { extraKeys: ANSWERS_EXTRA_KEYS });
   if (errors.length) throw new Error(`Cannot add this department:\n${errors.map((e) => `  - ${e}`).join('\n')}`);
 
-  if (existing) say(`  department ${dept.name} already exists in the answers`);
-  else if (args.dryRun) say(`  would add department ${dept.name} to ${ANSWERS_FILE}`);
+  if (existing) say(`  department ${dept.name} already exists`);
+  if (args.dryRun) { if (!existing || keptSettings.kept.length) say(`  would update ${ANSWERS_FILE}`); }
   else writeAnswers(ANSWERS_FILE, next);
 
   ensureDepartment(ctx, mainDir, dept);

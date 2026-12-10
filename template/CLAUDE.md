@@ -8,8 +8,9 @@ automated editor. If you are an AI agent or a person reading this, these are the
 Do not edit, add, move or delete files here by hand, and do not open pull requests against
 `departments/` or `company/`. Only the nightly pipeline (the editor and its plain scripts)
 writes to notes. Admins may edit `company/`. `.team-brain/config.json` is written by setup from the setup answers
-(`team-brain.config.json` on the admin's computer): reruns of setup rewrite it, so change settings
-in the answers and rerun setup instead of editing it here.
+(`team-brain.config.json` on the admin's computer). Admins change settings in the answers and
+rerun setup, or edit `approvals`, `sharepoint`, `allowContactEmails`, `thresholds`, `editor` or
+`access` here by hand: setup keeps such an edit when the answers leave that setting out.
 
 ## Add a fact through the inbox
 

@@ -12,7 +12,7 @@ import { readAnswers, writeAnswers, ANSWERS_FILE, ANSWERS_EXTRA_KEYS, AUTH_MODES
 import {
   Context, checkPrerequisites, fullName, ensureRepo, ensureWorkdir, commitAll, finishRepo, ensureLabels, ensureVariable,
   ensureSecrets, requiredSecrets, checkOwner, mergeDepartments, syncMainRepo, syncInboxRepo, normalizeDepartments, readExistingConfig, resolveDir,
-  LABELS, deptLabel, authPlan, AUTH_SETTINGS_DEFAULTS,
+  LABELS, deptLabel, authPlan, AUTH_SETTINGS_DEFAULTS, keepRepoSettings, keptMessage,
 } from '../lib/brain-setup.mjs';
 
 const USAGE = `Usage: node scripts/setup.mjs [--answers <file>] [--dry-run] [--push]
@@ -66,6 +66,7 @@ async function interview(p, saved) {
   a.inboxWorkdir = await p.ask('Folder for the inbox repo on this computer?', d.inboxWorkdir ?? `./${a.inboxRepo.split('/').pop()}`);
   a.approvals = { ...(d.approvals ?? {}) };
   a.approvals.admins = (await p.ask('GitHub logins of approval admins (comma separated)?', (d.approvals?.admins ?? []).join(','))).split(',').map((x) => x.trim()).filter(Boolean);
+  a.approvals.serviceAccount = await p.ask('GitHub login the approval flow signs in with (Enter to leave empty until the flow exists)?', d.approvals?.serviceAccount ?? '');
   a.departments = [];
   const old = new Map((d.departments ?? []).map((x) => [x.name, x]));
   console.log('Departments: enter a name per department, empty to finish.');
@@ -105,6 +106,10 @@ async function interview(p, saved) {
     a.access[g] = (await p.ask(`  Departments ${g} may read (comma separated)?`)).split(',').map((x) => x.trim()).filter(Boolean);
   }
   if (!Object.keys(a.access).length && d.access) a.access = d.access;
+  // With an access map, SharePoint must know whether its site is as private as the brain.
+  if (a.sharepoint?.enabled && Object.keys(a.access).length) {
+    a.sharepoint.privateSite = await p.yesNo('  Is the SharePoint site restricted to people allowed to read every department?', d.sharepoint?.privateSite ?? false);
+  }
   return a;
 }
 
@@ -122,7 +127,10 @@ async function main() {
   } else {
     if (!process.stdin.isTTY) throw new Error('No terminal to ask questions on. Pass --answers <file> instead.');
     prompter = makePrompter();
-    answers = await interview(prompter, readAnswers());
+    // Prompts start from the saved answers plus any hand edits in the repo config.
+    const saved = readAnswers(ANSWERS_FILE, { raw: true });
+    const seenDir = saved?.org && saved?.mainRepo ? resolveDir(saved.workdir, fullName(saved.org, saved.mainRepo)) : null;
+    answers = await interview(prompter, saved && seenDir ? keepRepoSettings(saved, readExistingConfig(seenDir)).answers : saved);
   }
 
   const early = applyDefaults(answers);
@@ -143,15 +151,19 @@ async function main() {
   const inboxDir = resolveDir(early.inboxWorkdir, inboxRepo);
 
   // Fill department defaults, validate, and save the answers (gitignored).
+  // Hand edits in the repo config (for example approvals.serviceAccount) are kept for every
+  // setting the answers leave out, and copied into the saved answers.
   const existingConfig = readExistingConfig(mainDir);
+  const keptSettings = keepRepoSettings(answers, existingConfig);
+  if (keptSettings.kept.length) say(keptMessage(keptSettings.kept, ANSWERS_FILE));
   const merged = mergeDepartments(normalizeDepartments(early, existingConfig), existingConfig);
   if (merged.kept.length) say(`  kept department(s) already in the repo config but missing from your answers: ${merged.kept.join(', ')}`);
-  answers = { ...answers, departments: merged.departments };
-  answers = applyDefaults(answers);
+  const toSave = { ...keptSettings.answers, departments: merged.departments };
+  answers = applyDefaults(toSave);
   const errors = validateConfig(answers, { extraKeys: ANSWERS_EXTRA_KEYS });
   if (errors.length) throw new Error(`Invalid answers:\n${errors.map((e) => `  - ${e}`).join('\n')}`);
   authPlan(answers.auth, answers.authSettings); // validates provider settings early
-  if (!args.dryRun) writeAnswers(ANSWERS_FILE, answers);
+  if (!args.dryRun) writeAnswers(ANSWERS_FILE, toSave);
   else say(`  would save your answers to ${ANSWERS_FILE}`);
 
   say('Repositories');
@@ -163,7 +175,7 @@ async function main() {
   const inboxReady = ensureWorkdir(ctx, inboxRepo, inboxDir, inboxExists);
 
   say('Files in the main repo');
-  say('  .team-brain/config.json is written from your answers; reruns rewrite it. Change settings in your answers and rerun setup.');
+  say(`  .team-brain/config.json is written from your answers. Settings your answers leave out are kept from the repo config (a hand edit there is kept and copied into ${ANSWERS_FILE}); a setting your answers have wins.`);
   syncMainRepo(ctx, mainDir, answers);
   say('Files in the inbox repo');
   syncInboxRepo(ctx, inboxDir);

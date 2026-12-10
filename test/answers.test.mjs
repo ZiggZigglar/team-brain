@@ -31,7 +31,10 @@ test('answers round trip', () => {
   assert.equal(back.company, 'Bluebird Freight Co.');
   assert.equal(back.timezone, 'UTC');
   assert.equal(back.editor.model, 'claude-sonnet-5-5');
-  assert.equal(writeAnswers(file, back).changed, false);
+  // Defaults are applied on read but never written, so unanswered settings stay missing.
+  const raw = readAnswers(file, { raw: true });
+  assert.equal(raw.thresholds, undefined);
+  assert.equal(writeAnswers(file, raw).changed, false);
 });
 
 test('readAnswers returns null when missing', () => {

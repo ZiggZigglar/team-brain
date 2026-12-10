@@ -500,11 +500,63 @@ test('dry run lists the commit and the push command or push', () => {
   assert.match(r.out, /would push/);
 });
 
-test('setup output and the template say the repo config is owned by the answers', () => {
+test('setup output and the template say how the repo config and the answers relate', () => {
   const w = world();
   const r = w.setup();
   assert.match(r.out, /\.team-brain\/config\.json is written from your answers/);
+  assert.match(r.out, /kept/);
   assert.match(get(w.main, 'CLAUDE.md'), /\.team-brain\/config\.json[^\n]*(setup answers|team-brain\.config\.json)/);
+});
+
+const handEdit = (w, fn) => {
+  const cfgPath = join(w.main, '.team-brain/config.json');
+  const cfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
+  fn(cfg);
+  writeFileSync(cfgPath, `${JSON.stringify(cfg, null, 2)}\n`);
+};
+
+test('a hand-edited approvals.serviceAccount survives add-department and a setup rerun', () => {
+  const w = world();
+  w.setup();
+  handEdit(w, (c) => { c.approvals.serviceAccount = 'bluebird-flow'; });
+  const f = join(w.dir, 'dept.json');
+  writeFileSync(f, JSON.stringify({ name: 'finance', title: 'Finance', champion: { name: 'Ana Lee', email: 'ana.lee@bluebird.example' } }));
+  const add = w.run(ADD_DEPT, ['--answers', f]);
+  assert.equal(add.status, 0, add.out);
+  assert.match(add.out, /kept[^\n]*approvals\.serviceAccount/);
+  assert.equal(JSON.parse(get(w.main, '.team-brain/config.json')).approvals.serviceAccount, 'bluebird-flow');
+  // The given answers still have serviceAccount: '' (unanswered): the repo value is kept.
+  const r = w.setup();
+  assert.equal(r.status, 0, r.out);
+  assert.equal(JSON.parse(get(w.main, '.team-brain/config.json')).approvals.serviceAccount, 'bluebird-flow');
+  assert.equal(JSON.parse(get(w.dir, 'team-brain.config.json')).approvals.serviceAccount, 'bluebird-flow', 'written back to the answers');
+});
+
+test('hand edits of settings the answers do not have are kept and named; set answers still win', () => {
+  const w = world();
+  w.setup();
+  handEdit(w, (c) => {
+    c.thresholds.staleDays = 120;
+    c.allowContactEmails = true;
+    c.editor.maxTurns = 12;
+    c.sharepoint = { enabled: true, siteId: 'site-1', driveId: 'drive-1', privateSite: true };
+    c.access = { 'g-sales': ['sales'] };
+  });
+  const r = w.setup();
+  assert.equal(r.status, 0, r.out);
+  for (const k of ['thresholds', 'allowContactEmails', 'editor', 'sharepoint', 'access']) assert.match(r.out, new RegExp(`kept[^\\n]*${k}`), k);
+  const cfg = JSON.parse(get(w.main, '.team-brain/config.json'));
+  assert.equal(cfg.thresholds.staleDays, 120);
+  assert.equal(cfg.allowContactEmails, true);
+  assert.equal(cfg.editor.maxTurns, 12);
+  assert.equal(cfg.sharepoint.privateSite, true);
+  assert.deepEqual(cfg.access, { 'g-sales': ['sales'] });
+  // A value the answers DO set wins over the repo.
+  const r2 = w.setup({ allowContactEmails: false, thresholds: { staleDays: 60 } });
+  assert.equal(r2.status, 0, r2.out);
+  const cfg2 = JSON.parse(get(w.main, '.team-brain/config.json'));
+  assert.equal(cfg2.allowContactEmails, false);
+  assert.equal(cfg2.thresholds.staleDays, 60);
 });
 
 test('add-department checks prerequisites first', () => {
