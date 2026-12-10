@@ -1,0 +1,266 @@
+#!/usr/bin/env node
+// Apply the editor's proposals with plain code. No AI. For each valid change:
+//   branch brain/<night>/<id> -> edit the note -> guard -> commit -> (auto-merge into the
+//   default branch, or leave the branch waiting) -> GitHub issue via `gh`.
+// Questions become issues only. Refusals become a count and an alert entry (id + rule).
+// If any guard check fails, the whole night is thrown away: the default branch is reset,
+// every brain/<night>/* branch is deleted, nothing is pushed and no issue is opened.
+//
+// Usage: node apply-proposals.mjs [repoRoot] [--proposals <file>] [--inbox <dir>]
+//          [--today YYYY-MM-DD] [--dry-run] [--push] [--remote origin] [--out <file>]
+import { readFileSync, existsSync, cpSync, mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { strikeLine, parseLine, formatFact, splitLines, joinLines } from './lib/lines.mjs';
+import { formatNote, listFiles } from './lib/notes.mjs';
+import { parseInboxItem } from './lib/inbox.mjs';
+import { validateProposals, mustWait } from './lib/proposals.mjs';
+import { formatIssueBody, issueTitle } from './lib/issue-body.mjs';
+import { git, run, diffCounts } from './lib/git.mjs';
+import { checkTrees } from './guard.mjs';
+import { loadSettings, resolveToday, parseArgs } from './lib/settings.mjs';
+
+export const EDITOR_REFUSED = 'editor-refused';
+const LABEL_INFO = {
+  'pending-approval': ['FBCA04', 'Waits for the department champion'],
+  conflict: ['D93F0B', 'Disagrees with an existing fact'],
+  fyi: ['0E8A16', 'Already merged; for your information'],
+};
+
+/** Map of inbox item id -> item fields (no body) for every parseable item under `dir`. */
+export function loadInboxItems(dir) {
+  const out = {};
+  if (!dir || !existsSync(dir)) return out;
+  for (const rel of listFiles(dir)) {
+    if (!rel.endsWith('.md')) continue;
+    const item = parseInboxItem(readFileSync(join(dir, rel), 'utf8'));
+    if (item) { const { body, ...rest } = item; out[item.id] = { ...rest, path: rel }; }
+  }
+  return out;
+}
+
+function bumpUpdated(content, night) {
+  return content.replace(/^(---\r?\n[\s\S]*?^updated:)[ \t]*\S*[ \t]*$/m, `$1 ${night}`);
+}
+
+/** Apply one change to a note's text (pure). Throws when the target line is missing. */
+export function applyChange(content, p, night) {
+  const parts = splitLines(content);
+  if (p.type === 'add') {
+    if (parts.length && parts[parts.length - 1].eol === '') {
+      if (parts[parts.length - 1].text === '') parts.pop();
+      else parts[parts.length - 1].eol = '\n';
+    }
+    parts.push({ text: p.line, eol: '\n' });
+  } else {
+    const i = parts.findIndex((x) => x.text === p.target);
+    if (i === -1) throw new Error(`proposal ${p.id ?? ''}: target line is not in the note`);
+    if (p.type === 'supersede') {
+      const eol = parts[i].eol || '\n';
+      const struck = strikeLine(p.target, { date: night, by: 'editor', reason: p.reason });
+      parts.splice(i, 1, { text: struck, eol: '\n' }, { text: p.line, eol });
+    } else if (p.type === 'stale') {
+      parts[i] = { ...parts[i], text: formatFact({ ...parseLine(p.target), stale: true }) };
+    } else throw new Error(`cannot apply a ${p.type} proposal`);
+  }
+  return bumpUpdated(joinLines(parts), night);
+}
+
+function newNote(p, night) {
+  return formatNote({
+    meta: { status: 'active', updated: night, description: p.newNote.description },
+    body: `# ${p.newNote.title}\n\n${p.line}\n`,
+  });
+}
+
+function labelsFor(p, waits, isQuestion) {
+  const l = [`dept:${p.department}`];
+  if (!isQuestion) l.push(waits ? 'pending-approval' : 'fyi');
+  if (p.conflict) l.push('conflict');
+  return l;
+}
+
+/** Build the plan (no side effects): ordered changes, questions, refusals. */
+export function planNight(validated, { night, settings }) {
+  const changes = [], questions = [], editorRefused = [];
+  for (const p of validated.valid) {
+    if (p.type === 'refuse') {
+      for (const id of p.sources) editorRefused.push({ id, rules: [EDITOR_REFUSED] });
+      continue;
+    }
+    if (p.type === 'question') {
+      questions.push({ ...p, waits: false, branch: null, labels: labelsFor(p, false, true), title: issueTitle(p) });
+      continue;
+    }
+    const waits = mustWait(p, night, settings);
+    changes.push({ ...p, waits, branch: `brain/${night}/${p.id}`, labels: labelsFor(p, waits, false), title: issueTitle(p) });
+  }
+  // Auto-merge changes first, so waiting branches start from the updated default branch.
+  changes.sort((a, b) => Number(a.waits) - Number(b.waits));
+  // Editor refusals (by inbox item id) first, then proposals the validator refused.
+  return { changes, questions, refused: [...editorRefused, ...validated.refused] };
+}
+
+function snapshot(repoRoot) {
+  const dir = mkdtempSync(join(tmpdir(), 'tb-before-'));
+  for (const rel of ['company', 'departments', '.team-brain/config.json']) {
+    const src = join(repoRoot, rel);
+    if (existsSync(src)) cpSync(src, join(dir, rel), { recursive: true });
+  }
+  return dir;
+}
+
+function issueBody(c, night, staleDays) {
+  return formatIssueBody({
+    branch: c.branch ?? '', proposalId: c.id, department: c.department, night, type: c.type,
+    waits: c.waits, note: c.note, target: c.target, line: c.line, reason: c.reason,
+    conflict: c.conflict, unsure: c.unsure, staleDays,
+  });
+}
+
+const summary = (c, extra = {}) => ({
+  id: c.id, type: c.type, department: c.department, note: c.note, branch: c.branch,
+  waits: c.waits, conflict: c.conflict, unsure: c.unsure, labels: c.labels, ...extra,
+});
+
+/**
+ * Apply a proposals document to a company repo checkout (on its default branch, clean).
+ * @param {string} repoRoot
+ * @param {object} doc parsed proposals JSON
+ * @param {{ night: string, settings?: object, items?: object, dryRun?: boolean, push?: boolean,
+ *   remote?: string, env?: object, guard?: Function }} options
+ */
+export function applyProposals(repoRoot, doc, { night, settings = loadSettings(repoRoot), items, dryRun = false, push = false, remote = 'origin', env, guard = checkTrees } = {}) {
+  const validated = validateProposals(doc, { night, repoRoot, settings, items });
+  const plan = planNight(validated, { night, settings });
+  const counts = {
+    added: 0, superseded: 0, staleMarked: 0, questions: plan.questions.length,
+    refused: plan.refused.length, invalid: validated.invalid.length, merged: 0, waiting: 0,
+  };
+  const common = { night, refused: plan.refused, invalid: validated.invalid, converted: validated.converted };
+  if (dryRun) {
+    return {
+      status: 'dry-run', ...common, counts,
+      plan: {
+        branches: plan.changes.map((c) => c.branch),
+        issues: [...plan.changes, ...plan.questions].map((c) => ({ title: c.title, labels: c.labels, branch: c.branch, waits: c.waits })),
+      },
+      changes: plan.changes.map((c) => summary(c)),
+      questions: plan.questions.map((c) => summary(c)),
+    };
+  }
+
+  const G = (args) => git(repoRoot, args, env);
+  if (G(['status', '--porcelain']) !== '') throw new Error('The working tree must be clean before proposals are applied.');
+  const defaultBranch = G(['symbolic-ref', '--short', 'HEAD']);
+  const base = G(['rev-parse', 'HEAD']);
+  const baseSnap = snapshot(repoRoot);
+  const made = [];
+  const done = [];
+  const throwAway = () => {
+    G(['checkout', '-q', '-f', defaultBranch]);
+    G(['reset', '-q', '--hard', base]);
+    for (const b of made) G(['branch', '-q', '-D', b]);
+  };
+
+  let failed = null;
+  try {
+    for (const c of plan.changes) {
+      const parent = G(['rev-parse', 'HEAD']);
+      const before = snapshot(repoRoot);
+      G(['checkout', '-q', '-b', c.branch]);
+      made.push(c.branch);
+      const path = join(repoRoot, c.note);
+      const text = existsSync(path) ? applyChange(readFileSync(path, 'utf8'), c, night) : newNote(c, night);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, text);
+      const res = guard(before, repoRoot);
+      rmSync(before, { recursive: true, force: true });
+      if (!res.ok) { failed = { kind: 'guard-failed', id: c.id, rules: [...new Set(res.violations.map((v) => v.type))] }; break; }
+      G(['add', '--', c.note]);
+      G(['commit', '-q', '-m', `brain: ${c.type} in ${c.note} (${c.id})`]);
+      const diff = diffCounts(G(['diff', '--unified=0', parent, c.branch, '--', 'departments', 'company']));
+      G(['checkout', '-q', defaultBranch]);
+      if (!c.waits) G(['merge', '-q', '--no-ff', '-m', `brain: merge ${c.branch}`, c.branch]);
+      done.push({ c, diff });
+    }
+    if (!failed) {
+      const res = guard(baseSnap, repoRoot);
+      if (!res.ok) failed = { kind: 'guard-failed', id: 'night', rules: [...new Set(res.violations.map((v) => v.type))] };
+    }
+  } catch (e) {
+    throwAway();
+    throw e;
+  } finally {
+    rmSync(baseSnap, { recursive: true, force: true });
+  }
+  if (failed) {
+    throwAway();
+    return { status: 'thrown-away', ...common, counts: { ...counts, questions: 0 }, changes: [], questions: [], alerts: [failed], defaultBranch, base };
+  }
+
+  for (const { c, diff } of done) {
+    counts.added += diff.added;
+    counts.superseded += diff.superseded;
+    counts.staleMarked += diff.staleMarked;
+    if (c.waits) counts.waiting++; else counts.merged++;
+  }
+  const waiting = done.filter((d) => d.c.waits).map((d) => d.c.branch);
+  if (push && waiting.length) G(['push', '-q', remote, ...waiting.map((b) => `refs/heads/${b}:refs/heads/${b}`)]);
+
+  // GitHub issues. A failed issue is recorded and alerted; the rest still go out.
+  const alerts = [];
+  const staleDays = settings.thresholds?.staleDays;
+  const all = [...done.map((d) => d.c), ...plan.questions];
+  const used = [...new Set(all.flatMap((c) => c.labels))].sort();
+  for (const l of used) {
+    const [color, description] = LABEL_INFO[l] ?? ['1D76DB', `Department ${l.slice(5)}`];
+    try { run('gh', ['label', 'create', l, '--color', color, '--description', description, '--force'], { cwd: repoRoot, env }); } catch { /* labels may already exist */ }
+  }
+  const tmpBodies = mkdtempSync(join(tmpdir(), 'tb-issue-'));
+  const issues = new Map();
+  try {
+    for (const c of all) {
+      const file = join(tmpBodies, `${c.id}.md`);
+      writeFileSync(file, issueBody(c, night, staleDays));
+      try {
+        const out = run('gh', ['issue', 'create', '--title', c.title, '--body-file', file, ...c.labels.flatMap((l) => ['--label', l])], { cwd: repoRoot, env });
+        issues.set(c.id, out.split('\n').pop().trim() || null);
+      } catch {
+        issues.set(c.id, null);
+        alerts.push({ kind: 'issue-failed', id: c.id, rules: ['gh-issue-create'] });
+      }
+    }
+  } finally {
+    rmSync(tmpBodies, { recursive: true, force: true });
+  }
+  return {
+    status: 'applied', ...common, counts, defaultBranch, base,
+    changes: done.map(({ c, diff }) => summary(c, { merged: !c.waits, issue: issues.get(c.id), diff })),
+    questions: plan.questions.map((c) => summary(c, { issue: issues.get(c.id), convertedFrom: c.convertedFrom ?? null })),
+    alerts,
+  };
+}
+
+function main(argv) {
+  const { positional, flags } = parseArgs(argv, ['proposals', 'inbox', 'today', 'remote', 'out']);
+  const root = positional[0] ?? '.';
+  const settings = loadSettings(root);
+  const night = resolveToday(flags.today, settings.timezone);
+  const file = typeof flags.proposals === 'string' ? flags.proposals : join(root, '.editor', 'proposals.json');
+  const doc = JSON.parse(readFileSync(file, 'utf8'));
+  const inbox = typeof flags.inbox === 'string' ? flags.inbox : join(root, '.inbox', 'inbox');
+  const res = applyProposals(root, doc, {
+    night, settings, items: loadInboxItems(inbox), dryRun: flags['dry-run'] === true,
+    push: flags.push === true, remote: typeof flags.remote === 'string' ? flags.remote : 'origin',
+  });
+  const json = `${JSON.stringify(res, null, 2)}\n`;
+  if (typeof flags.out === 'string') writeFileSync(flags.out, json);
+  process.stdout.write(json);
+  return res.status === 'thrown-away' ? 1 : 0;
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  try { process.exitCode = main(process.argv.slice(2)); } catch (e) { process.stderr.write(`${e.message}\n`); process.exitCode = 2; }
+}

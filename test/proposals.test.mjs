@@ -1,0 +1,174 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { validateProposals, mustWait, PROPOSAL_TYPES } from '../template/tools/lib/proposals.mjs';
+import { tmp, put, fm } from './helpers.mjs';
+
+const NIGHT = '2026-12-10';
+const HUMAN = '- 2026-11-01 (Marco Diaz, via MCP): Dry van rate is 2.10 dollars per mile.';
+const AGENT_OLD = '- 2026-11-01 (Quote Bot, agent, via MCP): Liftgate fee is 75 dollars.';
+const NEW_HUMAN = '- 2026-12-09 (Dana Reyes, via MCP): Dry van rate is 2.40 dollars per mile.';
+const NEW_AGENT = '- 2026-12-09 (Quote Bot, agent, via MCP): Dry van rate is 2.55 dollars per mile.';
+const OLD_HUMAN_NEWER_TARGET = '- 2026-10-01 (Dana Reyes, via MCP): Dry van rate is 1.90 dollars per mile.';
+
+const settings = {
+  departments: [{ name: 'sales', title: 'Sales', addedOn: '2026-01-01' }, { name: 'finance', title: 'Finance', addedOn: '2026-12-01' }],
+  timezone: 'UTC',
+  thresholds: { newDepartmentReviewDays: 30 },
+};
+
+const items = {
+  dana1: { id: 'dana1', author: 'Dana Reyes', sourceType: 'person', door: 'MCP', department: 'sales', createdAt: '2026-12-09T15:00:00.000Z' },
+  bot1: { id: 'bot1', author: 'Quote Bot', sourceType: 'agent', door: 'MCP', department: 'sales', createdAt: '2026-12-09T15:00:00.000Z' },
+  old1: { id: 'old1', author: 'Dana Reyes', sourceType: 'person', door: 'MCP', department: 'sales', createdAt: '2026-10-01T15:00:00.000Z' },
+};
+
+function repo() {
+  const root = tmp();
+  put(root, 'departments/sales/pricing.md', `${fm()}# Pricing\n\n${HUMAN}\n${AGENT_OLD}\n`);
+  put(root, 'company/holidays.md', `${fm()}# Holidays\n\n- 2026-11-01 (Jane Doe, via MCP): Office closed on New Year's Day.\n`);
+  return root;
+}
+
+const base = (o = {}) => ({ id: 'p1', type: 'add', department: 'sales', note: 'departments/sales/pricing.md', line: NEW_HUMAN, reason: 'New rate from sales.', conflict: false, unsure: false, sources: ['dana1'], ...o });
+const run = (proposals, opts = {}) => validateProposals({ night: NIGHT, proposals }, { repoRoot: repo(), settings, items, night: NIGHT, ...opts });
+
+test('types are exactly the five documented ones', () => {
+  assert.deepEqual(PROPOSAL_TYPES, ['add', 'supersede', 'stale', 'question', 'refuse']);
+});
+
+test('a good add and a good supersede pass', () => {
+  const r = run([base(), base({ id: 'p2', type: 'supersede', target: HUMAN })]);
+  assert.deepEqual(r.invalid, []);
+  assert.deepEqual(r.valid.map((p) => p.id), ['p1', 'p2']);
+  assert.equal(r.night, NIGHT);
+});
+
+test('the whole file is rejected when it is not the right shape or night', () => {
+  assert.throws(() => validateProposals(null, { night: NIGHT }), /proposals/i);
+  assert.throws(() => validateProposals({ night: NIGHT, proposals: 'x' }, { night: NIGHT }), /list/);
+  assert.throws(() => validateProposals({ night: '2026-12-09', proposals: [] }, { night: NIGHT }), /night/);
+});
+
+test('malformed entries are rejected with reasons, without echoing text', () => {
+  const r = run([
+    base({ id: 'bad id!' }),
+    base({ id: 'p2', type: 'rewrite' }),
+    base({ id: 'p3', line: 'Dry van rate is 2.40.' }),
+    base({ id: 'p4', line: `${NEW_HUMAN} [stale]` }),
+    base({ id: 'p5', reason: '' }),
+    base({ id: 'p6', conflict: 'yes' }),
+    base({ id: 'p7', sources: 'dana1' }),
+    base({ id: 'p8', department: 'marketing', note: 'departments/marketing/x.md' }),
+    base({ id: 'p1' }), // duplicate of nothing yet valid? first p1 is 'bad id!' so this is the first p1
+    base({ id: 'p1' }), // duplicate
+    base({ id: 'p9', type: 'supersede', target: '- 2026-11-01 (Marco Diaz, via MCP): Not in the note.' }),
+    base({ id: 'p10', type: 'stale', line: undefined, target: `${HUMAN} [stale]` }),
+    base({ id: 'p11', line: '- 2026-12-09 (Dana Reyes, via MCP): has a --> marker' }),
+  ]);
+  const ids = r.invalid.map((x) => x.id);
+  assert.deepEqual(ids, ['bad id!', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8', 'p1', 'p9', 'p10', 'p11']);
+  assert.deepEqual(r.valid.map((p) => p.id), ['p1']);
+  for (const x of r.invalid) {
+    assert.ok(x.errors.length > 0);
+    assert.ok(!JSON.stringify(x.errors).includes('Dry van'), 'errors never echo the line text');
+  }
+});
+
+test('notes outside allowed areas are rejected', () => {
+  const bad = [
+    'departments/sales/../finance/x.md', '/etc/passwd', 'departments/sales/INDEX.md', 'departments/sales/RULES.md',
+    'departments/sales/log/2026.md', 'departments/sales/archive/pricing.md', 'departments/finance/x.md', 'README.md',
+    '.team-brain/config.json', 'departments/sales/x.txt', 'company/README.md', 'departments/sales/.hidden.md', 'company\\x.md',
+  ];
+  const r = run(bad.map((note, i) => base({ id: `n${i}`, note })));
+  assert.equal(r.valid.length, 0);
+  assert.equal(r.invalid.length, bad.length);
+});
+
+test('company notes use department "company"', () => {
+  const r = run([base({ department: 'company', note: 'company/holidays.md' })]);
+  assert.deepEqual(r.invalid, []);
+});
+
+test('a new note needs newNote with a title and a long enough description', () => {
+  const r1 = run([base({ note: 'departments/sales/new-lanes.md' })]);
+  assert.equal(r1.invalid.length, 1);
+  const r2 = run([base({ note: 'departments/sales/new-lanes.md', newNote: { title: 'New lanes', description: 'Lanes Bluebird added this winter.' } })]);
+  assert.deepEqual(r2.invalid, []);
+});
+
+test('human beats agent: an agent line superseding a person becomes a question', () => {
+  const r = run([base({ type: 'supersede', target: HUMAN, line: NEW_AGENT, sources: ['bot1'] })]);
+  assert.deepEqual(r.invalid, []);
+  assert.equal(r.valid.length, 1);
+  const q = r.valid[0];
+  assert.equal(q.type, 'question');
+  assert.equal(q.conflict, true);
+  assert.equal(q.convertedFrom, 'supersede');
+  assert.equal(q.line, NEW_AGENT);
+  assert.equal(q.target, HUMAN);
+  assert.deepEqual(r.converted, [{ id: 'p1', from: 'supersede', to: 'question', why: 'agent-over-human' }]);
+});
+
+test('an agent may supersede an older agent line; an older line may not supersede a newer one', () => {
+  const ok = run([base({ type: 'supersede', target: AGENT_OLD, line: '- 2026-12-09 (Quote Bot, agent, via MCP): Liftgate fee is 80 dollars.', sources: ['bot1'] })]);
+  assert.equal(ok.valid[0].type, 'supersede');
+  const older = run([base({ type: 'supersede', target: HUMAN, line: OLD_HUMAN_NEWER_TARGET, sources: ['old1'] })]);
+  assert.equal(older.valid[0].type, 'question');
+  assert.equal(older.converted[0].why, 'older-over-newer');
+});
+
+test('the line must match a source item: author, agent flag, door and date', () => {
+  const forged = run([
+    base({ id: 'f1', line: '- 2026-12-09 (Somebody Else, via MCP): Dry van rate is 2.40 dollars per mile.' }),
+    base({ id: 'f2', line: NEW_HUMAN, sources: ['bot1'] }), // claims a person, item is an agent
+    base({ id: 'f3', line: '- 2026-12-09 (Dana Reyes, via Forms): Dry van rate is 2.40 dollars per mile.' }),
+    base({ id: 'f4', line: '- 2026-12-01 (Dana Reyes, via MCP): Dry van rate is 2.40 dollars per mile.' }),
+    base({ id: 'f5', sources: ['nope'] }),
+    base({ id: 'f6', sources: [] }),
+  ]);
+  assert.deepEqual(forged.invalid.map((x) => x.id), ['f1', 'f2', 'f3', 'f4', 'f5', 'f6']);
+});
+
+test('without an items map, source matching is skipped', () => {
+  const r = run([base({ sources: ['whatever'] })], { items: undefined });
+  assert.deepEqual(r.invalid, []);
+});
+
+test('secrets in a proposed line or reason are refused by rule name only', () => {
+  const r = run([
+    base({ id: 's1', line: '- 2026-12-09 (Dana Reyes, via MCP): Card on file is 4111 1111 1111 1111.' }),
+    base({ id: 's2', reason: 'The wifi password is Blue-Bird-42-xyz' }),
+  ]);
+  assert.equal(r.valid.length, 0);
+  assert.deepEqual(r.refused, [{ id: 's1', rules: ['card-number'] }, { id: 's2', rules: ['password'] }]);
+  assert.ok(!JSON.stringify(r).includes('4111'));
+  assert.ok(!JSON.stringify(r).includes('Blue-Bird'));
+});
+
+test('refuse and question entries', () => {
+  const r = run([
+    { id: 'r1', type: 'refuse', department: 'sales', reason: 'instruction-like', sources: ['dana1'] },
+    { id: 'q1', type: 'question', department: 'sales', note: 'departments/sales/pricing.md', reason: 'Two rates disagree.', sources: ['dana1'], conflict: true },
+    { id: 'r2', type: 'refuse', reason: 'instruction-like', sources: [] },
+  ]);
+  assert.deepEqual(r.invalid.map((x) => x.id), ['r2']);
+  assert.deepEqual(r.valid.map((p) => [p.id, p.type]), [['r1', 'refuse'], ['q1', 'question']]);
+});
+
+test('two changes to the same target line: the second is rejected', () => {
+  const r = run([base({ type: 'supersede', target: HUMAN }), base({ id: 'p2', type: 'stale', line: undefined, target: HUMAN })]);
+  assert.deepEqual(r.invalid.map((x) => x.id), ['p2']);
+});
+
+test('30-day rule: day 29 waits, day 30 and 31 do not (unless conflict or unsure)', () => {
+  const s = { departments: [{ name: 'sales', addedOn: '2026-11-10' }], thresholds: { newDepartmentReviewDays: 30 } };
+  const p = { department: 'sales', conflict: false, unsure: false };
+  assert.equal(mustWait(p, '2026-12-09', s), true); // day 29
+  assert.equal(mustWait(p, '2026-12-10', s), false); // day 30
+  assert.equal(mustWait(p, '2026-12-11', s), false); // day 31
+  assert.equal(mustWait({ ...p, conflict: true }, '2026-12-11', s), true);
+  assert.equal(mustWait({ ...p, unsure: true }, '2026-12-11', s), true);
+  assert.equal(mustWait({ ...p, department: 'company' }, '2026-12-11', s), true);
+  assert.equal(mustWait({ ...p, department: 'unknown' }, '2026-12-11', s), true);
+});
