@@ -18,7 +18,8 @@ export function loadSettings(repoRoot = '.') {
   }
   const timezone = isValidTimezone(raw.timezone) ? raw.timezone : 'UTC';
   const departments = Array.isArray(raw.departments) ? raw.departments : [];
-  return { thresholds, timezone, departments };
+  const allowContactEmails = raw.allowContactEmails === true;
+  return { thresholds, timezone, departments, allowContactEmails };
 }
 
 /** Today for a CLI run: `--today` flag if valid, else the company's timezone. */
