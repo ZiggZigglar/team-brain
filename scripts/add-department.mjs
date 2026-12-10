@@ -8,7 +8,7 @@ import { parseArgs, HELP_TEXT } from '../lib/args.mjs';
 import { readAnswers, writeAnswers, ANSWERS_FILE, applyDefaults, validateConfig } from '../lib/config.mjs';
 import { todayIn } from '../lib/dates.mjs';
 import {
-  Context, fullName, ensureLabels, ensureDepartment, commitAll, finishRepo, deptLabel, configJson, resolveDir,
+  Context, checkPrerequisites, fullName, ensureLabels, ensureDepartment, commitAll, finishRepo, deptLabel, configJson, resolveDir,
 } from '../lib/brain-setup.mjs';
 import { CONFIG_PATH } from '../lib/config.mjs';
 import { existsSync } from 'node:fs';
@@ -35,6 +35,12 @@ async function main() {
   const ctx = new Context({ dryRun: args.dryRun });
   const say = (l) => ctx.say(l);
 
+  const problems = checkPrerequisites(ctx, null);
+  if (problems.length) {
+    say('Cannot continue yet:');
+    for (const p of problems) say(`  - ${p}`);
+    return 1;
+  }
   const saved = readAnswers();
   if (!saved) throw new Error(`No ${ANSWERS_FILE} here. Run \`node scripts/setup.mjs\` first (in this same folder).`);
   const mainRepo = fullName(saved.org, saved.mainRepo);

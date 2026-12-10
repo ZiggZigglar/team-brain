@@ -1,3 +1,4 @@
 .inbox/
 .editor/proposals.json
 .editor/work/
+gha-creds-*.json

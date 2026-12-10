@@ -122,7 +122,7 @@ jobs:
             --model ${{ steps.cfg.outputs.model }}
             --max-turns ${{ steps.cfg.outputs.max_turns }}
             --allowedTools "Read,Glob,Grep,Edit(./.editor/proposals.json)"
-            --disallowedTools "Bash,PowerShell,Monitor,REPL,WebFetch,WebSearch,NotebookEdit,Agent,Task,SendMessage,CronCreate,RemoteTrigger,EnterWorktree,mcp__*,Read(./.git/**),Read(./.inbox/.git/**)"
+            --disallowedTools "Bash,PowerShell,Monitor,REPL,WebFetch,WebSearch,NotebookEdit,Agent,Task,SendMessage,CronCreate,RemoteTrigger,EnterWorktree,mcp__*,Read(./.git/**),Read(./.inbox/.git/**),Read(./gha-creds-*.json)"
 
       - name: Check, apply, housekeep, record (no AI)
         if: steps.gate.outputs.run == 'true' && !cancelled()

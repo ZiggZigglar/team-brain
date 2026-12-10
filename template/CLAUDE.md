@@ -7,7 +7,9 @@ automated editor. If you are an AI agent or a person reading this, these are the
 
 Do not edit, add, move or delete files here by hand, and do not open pull requests against
 `departments/` or `company/`. Only the nightly pipeline (the editor and its plain scripts)
-writes to notes. Admins may edit `company/` and the `.team-brain/` settings.
+writes to notes. Admins may edit `company/`. `.team-brain/config.json` is written by setup from the setup answers
+(`team-brain.config.json` on the admin's computer): reruns of setup rewrite it, so change settings
+in the answers and rerun setup instead of editing it here.
 
 ## Add a fact through the inbox
 

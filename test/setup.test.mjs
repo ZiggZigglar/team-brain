@@ -410,3 +410,111 @@ test('no em dashes in the setup scripts', () => {
     assert.ok(!readFileSync(join(ROOT, f), 'utf8').includes(String.fromCharCode(0x2014)), f);
   }
 });
+
+// ---- fix round 1
+
+test('vertex: credentials file is ignored by git and denied to the model', () => {
+  const w = world();
+  w.setup({ auth: 'vertex', authSettings: MODES.vertex.settings }, [], { GCP_WORKLOAD_IDENTITY_PROVIDER: 'p', GCP_SERVICE_ACCOUNT: 's', TEAM_BRAIN_INBOX_TOKEN: 'x' });
+  assert.match(get(w.main, '.gitignore'), /^gha-creds-\*\.json$/m);
+  const wf = get(w.main, '.github/workflows/nightly-editor.yml');
+  assert.match(wf, /--disallowedTools "[^"]*Read\(\.\/gha-creds-\*\.json\)/);
+  const st = spawnSync('git', ['status', '--porcelain', '--untracked-files=all'], { cwd: w.main, encoding: 'utf8' }).stdout;
+  writeFileSync(join(w.main, 'gha-creds-abc.json'), '{}');
+  assert.equal(spawnSync('git', ['status', '--porcelain', '--untracked-files=all'], { cwd: w.main, encoding: 'utf8' }).stdout, st);
+});
+
+test('an existing .gitignore gains the new template lines without losing company lines', () => {
+  const w = world();
+  w.setup();
+  put(w.main, '.gitignore', '.inbox/\nmy-own-line\n');
+  w.setup();
+  const g = get(w.main, '.gitignore');
+  assert.match(g, /my-own-line/);
+  assert.match(g, /gha-creds-\*\.json/);
+  assert.match(g, /\.editor\/work\//);
+});
+
+test('setup -> add-department -> setup with the original answers keeps the department', () => {
+  const w = world();
+  w.setup();
+  const f = join(w.dir, 'dept.json');
+  writeFileSync(f, JSON.stringify({ name: 'finance', title: 'Finance', champion: { name: 'Ana Lee', email: 'ana.lee@bluebird.example' } }));
+  assert.equal(w.run(ADD_DEPT, ['--answers', f]).status, 0);
+  const r = w.setup();
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /finance/);
+  assert.match(r.out, /kept/i);
+  const cfg = JSON.parse(get(w.main, '.team-brain/config.json'));
+  assert.deepEqual(cfg.departments.map((d) => d.name).sort(), ['finance', 'sales', 'support']);
+  assert.ok(existsSync(join(w.main, 'departments/finance/RULES.md')));
+  assert.ok(JSON.parse(get(w.dir, 'team-brain.config.json')).departments.some((d) => d.name === 'finance'));
+});
+
+test('an existing clone with a different origin is refused', () => {
+  const w = world();
+  mkdirSync(w.main, { recursive: true });
+  spawnSync('git', ['init', '-q', w.main]);
+  spawnSync('git', ['remote', 'add', 'origin', 'https://github.com/someone-else/other.git'], { cwd: w.main });
+  const r = w.setup();
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /someone-else\/other/);
+  assert.match(r.out, /bluebird\/brain/);
+  assert.deepEqual(w.gh.mutating().filter((c) => c[0] === 'label' || c[0] === 'secret'), []);
+});
+
+test('a personal account counts as an owner when it is the logged-in user', () => {
+  const w = world();
+  w.gh.update((s) => { s.user = 'jane-doe'; });
+  let r = w.setup({ org: 'jane-doe', mainRepo: 'jane-doe/brain', inboxRepo: 'jane-doe/brain-inbox' });
+  assert.equal(r.status, 0, r.out);
+  const w2 = world();
+  w2.gh.update((s) => { s.user = 'jane-doe'; });
+  r = w2.setup({ org: 'someone-else' });
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /someone-else/);
+});
+
+test('repo owner must match the org', () => {
+  const w = world();
+  const r = w.setup({ mainRepo: 'other-org/brain' });
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /other-org/);
+  assert.match(r.out, /bluebird/);
+  assert.deepEqual(w.gh.mutating(), []);
+});
+
+test('existing secret with an env value is reported as not changed', () => {
+  const w = world();
+  w.setup();
+  const r = w.setup();
+  assert.match(r.out, /ANTHROPIC_API_KEY already set; not changed \(rotate with gh secret set ANTHROPIC_API_KEY\)/);
+});
+
+test('dry run lists the commit and the push command or push', () => {
+  const w = world();
+  let r = w.setup({}, ['--dry-run']);
+  assert.match(r.out, /would commit .*brain\b/);
+  assert.match(r.out, /would print the push command/);
+  r = w.setup({}, ['--dry-run', '--push']);
+  assert.match(r.out, /would push/);
+});
+
+test('setup output and the template say the repo config is owned by the answers', () => {
+  const w = world();
+  const r = w.setup();
+  assert.match(r.out, /\.team-brain\/config\.json is written from your answers/);
+  assert.match(get(w.main, 'CLAUDE.md'), /\.team-brain\/config\.json[^\n]*(setup answers|team-brain\.config\.json)/);
+});
+
+test('add-department checks prerequisites first', () => {
+  const w = world();
+  w.setup();
+  const f = join(w.dir, 'dept.json');
+  writeFileSync(f, JSON.stringify({ name: 'finance', title: 'Finance', champion: { name: 'Ana Lee', email: 'ana.lee@bluebird.example' } }));
+  w.gh.update((s) => { s.notLoggedIn = true; });
+  const r = w.run(ADD_DEPT, ['--answers', f]);
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /gh auth login/);
+  assert.ok(!existsSync(join(w.main, 'departments/finance')));
+});

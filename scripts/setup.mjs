@@ -11,7 +11,7 @@ import { parseArgs, HELP_TEXT } from '../lib/args.mjs';
 import { readAnswers, writeAnswers, ANSWERS_FILE, AUTH_MODES, validateConfig, applyDefaults } from '../lib/config.mjs';
 import {
   Context, checkPrerequisites, fullName, ensureRepo, ensureWorkdir, commitAll, finishRepo, ensureLabels, ensureVariable,
-  ensureSecrets, requiredSecrets, syncMainRepo, syncInboxRepo, normalizeDepartments, readExistingConfig, resolveDir,
+  ensureSecrets, requiredSecrets, checkOwner, mergeDepartments, syncMainRepo, syncInboxRepo, normalizeDepartments, readExistingConfig, resolveDir,
   LABELS, deptLabel, authPlan, AUTH_SETTINGS_DEFAULTS,
 } from '../lib/brain-setup.mjs';
 
@@ -69,9 +69,13 @@ async function interview(p, saved) {
   a.departments = [];
   const old = new Map((d.departments ?? []).map((x) => [x.name, x]));
   console.log('Departments: enter a name per department, empty to finish.');
+  for (const o of d.departments ?? []) {
+    if (await p.yesNo(`Keep department ${o.name} (champion ${o.champion?.name})?`, true)) a.departments.push(o);
+  }
   for (;;) {
-    const name = await p.ask('Department name (lowercase, like sales)?');
+    const name = await p.ask('Another department name (lowercase, like sales; Enter to finish)?');
     if (!name) break;
+    if (a.departments.some((x) => x.name === name)) continue;
     const o = old.get(name) ?? {};
     a.departments.push({
       ...o, name,
@@ -121,6 +125,9 @@ async function main() {
   }
 
   const early = applyDefaults(answers);
+  if (!early.org || !early.mainRepo || !early.inboxRepo) throw new Error('Answers need org, mainRepo and inboxRepo.');
+  checkOwner(early.org, early.mainRepo);
+  checkOwner(early.org, early.inboxRepo);
   const problems = checkPrerequisites(ctx, early.org);
   if (problems.length) {
     say('Setup cannot start yet:');
@@ -129,14 +136,16 @@ async function main() {
     return 1;
   }
 
-  if (!early.org || !early.mainRepo || !early.inboxRepo) throw new Error('Answers need org, mainRepo and inboxRepo.');
   const mainRepo = fullName(early.org, early.mainRepo);
   const inboxRepo = fullName(early.org, early.inboxRepo);
   const mainDir = resolveDir(early.workdir, mainRepo);
   const inboxDir = resolveDir(early.inboxWorkdir, inboxRepo);
 
   // Fill department defaults, validate, and save the answers (gitignored).
-  answers = { ...answers, departments: normalizeDepartments(early, readExistingConfig(mainDir)) };
+  const existingConfig = readExistingConfig(mainDir);
+  const merged = mergeDepartments(normalizeDepartments(early, existingConfig), existingConfig);
+  if (merged.kept.length) say(`  kept department(s) already in the repo config but missing from your answers: ${merged.kept.join(', ')}`);
+  answers = { ...answers, departments: merged.departments };
   answers = applyDefaults(answers);
   const errors = validateConfig(answers);
   if (errors.length) throw new Error(`Invalid answers:\n${errors.map((e) => `  - ${e}`).join('\n')}`);
@@ -153,6 +162,7 @@ async function main() {
   const inboxReady = ensureWorkdir(ctx, inboxRepo, inboxDir, inboxExists);
 
   say('Files in the main repo');
+  say('  .team-brain/config.json is written from your answers; reruns rewrite it. Change settings in your answers and rerun setup.');
   syncMainRepo(ctx, mainDir, answers);
   say('Files in the inbox repo');
   syncInboxRepo(ctx, inboxDir);
@@ -166,8 +176,8 @@ async function main() {
 
   say('Commits');
   const id = answers.admin;
-  if (mainReady) { commitAll(ctx, mainDir, 'Set up team-brain', id); finishRepo(ctx, mainDir, args.push); }
-  if (inboxReady) { commitAll(ctx, inboxDir, 'Set up the Forms intake', id); finishRepo(ctx, inboxDir, args.push); }
+  if (mainReady || args.dryRun) { commitAll(ctx, mainDir, 'Set up team-brain', id); finishRepo(ctx, mainDir, args.push); }
+  if (inboxReady || args.dryRun) { commitAll(ctx, inboxDir, 'Set up the Forms intake', id); finishRepo(ctx, inboxDir, args.push); }
   prompter?.close();
 
   if (args.dryRun) { say('Dry run finished. Run again without --dry-run to apply.'); return 0; }
