@@ -1,0 +1,128 @@
+# team-brain nightly editor. Runs at 2 AM company time (config.timezone).
+#
+# Placeholders that setup (scripts/setup.mjs) fills in. Each marker sits on its own
+# comment line (or at the end of a line) and setup replaces that line:
+#
+#   # TEAM-BRAIN:CRON         The cron lines. GitHub cron is UTC only, so setup writes the
+#                             one or two UTC times that can be 2 AM local (standard and
+#                             daylight time; see tools/lib/schedule.mjs cronFor). The gate
+#                             step skips the run that is not 2 AM local. The template
+#                             default is 02:05 UTC.
+#   # TEAM-BRAIN:AUTH-STEPS   Extra login steps for OIDC auth modes (Bedrock: AWS
+#                             credentials; Vertex: Google auth; Foundry: Azure login).
+#                             Empty for the API key and Claude token modes.
+#   # TEAM-BRAIN:AUTH-INPUTS  The auth inputs of the Claude step, for example
+#                             anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }} or
+#                             claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+#                             or use_bedrock: "true" / use_vertex: "true".
+#
+# Other settings: repository variable TEAM_BRAIN_INBOX_REPO (owner/name of the private
+# inbox repo) and secret TEAM_BRAIN_INBOX_TOKEN (a token that can read and push to it).
+#
+# Claude only reads files and writes .editor/proposals.json: tools are locked to Read,
+# Glob, Grep and Edit on that one file (an Edit rule also covers the Write tool); no
+# shell, no web. Plain scripts do everything else.
+name: Nightly editor
+
+on:
+  schedule:
+    - cron: '5 2 * * *' # TEAM-BRAIN:CRON
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+  id-token: write
+
+concurrency:
+  group: team-brain-nightly
+  cancel-in-progress: false
+
+jobs:
+  nightly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      WORK: ${{ runner.temp }}/team-brain
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Check out the main repo
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Only run at 2 AM company time (manual runs always go)
+        id: gate
+        run: node tools/nightly.mjs gate --event "${{ github.event_name }}"
+
+      - name: Set up Node
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Check out the inbox repo into .inbox
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.TEAM_BRAIN_INBOX_REPO }}
+          token: ${{ secrets.TEAM_BRAIN_INBOX_TOKEN }}
+          path: .inbox
+
+      - name: Git identity for the editor's commits
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          git config --global user.name "team-brain editor"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Pre-scan the inbox (no AI; flagged items are removed before Claude runs)
+        if: steps.gate.outputs.run == 'true'
+        run: node tools/nightly.mjs prescan --work "$WORK"
+
+      - name: Read editor settings and prompt
+        if: steps.gate.outputs.run == 'true'
+        id: cfg
+        run: node tools/nightly.mjs editor-config
+
+      # TEAM-BRAIN:AUTH-STEPS
+
+      - name: Nightly editor (Claude writes .editor/proposals.json only)
+        if: steps.gate.outputs.run == 'true'
+        uses: anthropics/claude-code-action@v1
+        with:
+          # TEAM-BRAIN:AUTH-INPUTS
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          prompt: ${{ steps.cfg.outputs.prompt }}
+          claude_args: |
+            --model ${{ steps.cfg.outputs.model }}
+            --max-turns ${{ steps.cfg.outputs.max_turns }}
+            --allowedTools "Read,Glob,Grep,Edit(./.editor/proposals.json)"
+            --disallowedTools "Bash,WebFetch,WebSearch,NotebookEdit,Task"
+
+      - name: Check, apply, housekeep, record (no AI)
+        if: steps.gate.outputs.run == 'true' && !cancelled()
+        id: post
+        run: node tools/nightly.mjs post --work "$WORK" --push
+
+      - name: Push the default branch
+        if: steps.gate.outputs.run == 'true' && !cancelled() && steps.post.outcome == 'success'
+        run: git push origin "HEAD:${{ github.event.repository.default_branch }}"
+
+      - name: Remove processed items from the inbox repo
+        if: steps.gate.outputs.run == 'true' && !cancelled() && steps.post.outcome == 'success'
+        working-directory: .inbox
+        run: |
+          if [ -s "$WORK/processed.txt" ]; then
+            GIT_LITERAL_PATHSPECS=1 git rm -q --ignore-unmatch --pathspec-from-file="$WORK/processed.txt"
+            if ! git diff --cached --quiet; then
+              git commit -q -m "Remove inbox items processed on ${{ steps.cfg.outputs.night }}"
+              git push -q
+            fi
+          fi
+
+      - name: Fail the run when the night was thrown away
+        if: steps.gate.outputs.run == 'true' && !cancelled() && steps.post.outputs.status != 'applied' && steps.post.outputs.status != 'no-proposals'
+        run: |
+          echo "The nightly editor did not apply tonight's changes (status: ${{ steps.post.outputs.status }})."
+          echo "See .editor/alerts/ in the main repo for item ids and rule names."
+          exit 1
