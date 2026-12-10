@@ -19,6 +19,11 @@
 //      thresholds.nudgeEveryDays (7) days after the last one. The channel (Power Automate in
 //      Teams) sends the reminder and removes the label. Nothing is nudged on the run that
 //      marks it timed out, nor afterwards.
+//      Email mode (notices.channel "email"): runSweep adds no label and writes no nudge block;
+//      it only returns the due reminders (with their `count`). sweep() then emails each one
+//      (a new one-time code, email-nudge block, see lib/mail.mjs) and writes the nudge block
+//      only after the email went out, so a failed email is tried again on the next run.
+//      A `nudge-due` label left over from Teams mode is removed.
 //
 // Safe to run twice: kept issues lose the label once, timed-out issues are skipped, and a
 // nudged issue is not nudged again until nudgeEveryDays have passed. Both nudge checks allow 12
@@ -33,8 +38,9 @@ import { publish } from './lib/publish.mjs';
 import { git } from './lib/git.mjs';
 import { commitLog, handleApproval } from './approval.mjs';
 import { handleUndo } from './revert.mjs';
+import { createMailer, mailCreds, missingMailSecrets, nudgeEmail, sendCodedEmail, safeMessage } from './lib/mail.mjs';
 import {
-  listIssues, editLabels, comment, closeIssue, ensureLabels, marker, readMarkers, actorName, logLine, logPath, isoNoMs, labelActor,
+  viewIssue, listIssues, editLabels, comment, closeIssue, ensureLabels, marker, readMarkers, actorName, logLine, logPath, isoNoMs, labelActor,
   WINDOW_LABEL, TIMED_OUT_LABEL, NUDGE_LABEL,
 } from './lib/approvals.mjs';
 
@@ -125,11 +131,13 @@ export function runSweep(root, { push = false, remote = 'origin', env, now = new
 
   // 3. Reminders for the champion. Skips issues that are (or just became) timed out.
   const nudged = [];
+  const email = settings.notices.channel === 'email';
   const justTimedOut = new Set(timedOut.map((t) => t.issue));
   const SLACK = 12 * 60 * 60 * 1000; // the daily cron drifts by minutes; do not lose a day to it
   for (const issue of listIssues(root, env, { state: 'open', label: 'pending-approval' })) {
     if (issue.labels.includes(TIMED_OUT_LABEL) || justTimedOut.has(issue.number)) continue;
     try {
+      if (email && issue.labels.includes(NUDGE_LABEL)) editLabels(root, env, issue, { remove: [NUDGE_LABEL] });
       const created = new Date(issue.createdAt).getTime();
       if (!Number.isFinite(created)) continue;
       const age = now.getTime() - created;
@@ -141,6 +149,7 @@ export function runSweep(root, { push = false, remote = 'origin', env, now = new
       if (last && now.getTime() < last.at + nudgeEveryDays * DAY - SLACK) continue;
       const days = Math.floor(age / DAY);
       const m = parseIssueBody(issue.body);
+      if (email) { nudged.push({ issue: issue.number, department: m?.department ?? '', days, count: (last?.count ?? 0) + 1 }); continue; }
       // Label first: a failure between the two leaves a reminder without a marker (one extra
       // nudge at worst), never a marker without a reminder.
       editLabels(root, env, issue, { add: [NUDGE_LABEL] });
@@ -153,9 +162,45 @@ export function runSweep(root, { push = false, remote = 'origin', env, now = new
   return { kept, timedOut, reprocessed, nudged };
 }
 
-function main(argv) {
+/**
+ * Email mode: send the reminders runSweep found, then record each with its nudge block.
+ * Returns the issue numbers emailed. A failure on one issue is reported and the rest go on.
+ */
+export async function emailNudges(root, nudged, { env = process.env, now = new Date(), fetch, sleep, settings = loadSettings(root), onError = (e) => process.stderr.write(`sweep: could not email the reminder for issue #${e.issue}: ${e.error}\n`), log = (l) => process.stdout.write(`${l}\n`) } = {}) {
+  if (!nudged.length) return [];
+  const missing = missingMailSecrets(env);
+  if (missing.length) { log(`::warning::Email notices are on but ${missing.join(', ')} is not set; no reminder was emailed.`); return []; }
+  const mailer = createMailer({ mailbox: settings.notices.mailbox, creds: mailCreds(env), fetch, sleep });
+  const emailed = [];
+  for (const n of nudged) {
+    try {
+      const issue = viewIssue(root, env, n.issue);
+      const meta = parseIssueBody(issue.body);
+      const champion = settings.departments.find((d) => d?.name === meta?.department)?.champion;
+      if (!meta || typeof champion?.email !== 'string') { onError({ issue: n.issue, error: 'no champion email for the department' }); continue; }
+      const data = { issue: n.issue, department: meta.department, type: meta.type, note: meta.note, line: meta.line, target: meta.target, champion: champion.name, days: n.days };
+      await sendCodedEmail({ root, env, issue: n.issue, kind: 'nudge', to: champion.email, build: (code) => nudgeEmail({ ...data, code }), mailer, now });
+      comment(root, env, n.issue, `${marker('nudge', { at: isoNoMs(now), count: n.count })}\nReminder emailed to the champion: waiting ${n.days} days.`);
+      emailed.push(n.issue);
+    } catch (e) {
+      onError({ issue: n.issue, error: safeMessage(e) });
+    }
+  }
+  return emailed;
+}
+
+/** runSweep, then (email mode) the reminder emails. Adds `emailed` (issue numbers) in email mode. */
+export async function sweep(root, o = {}) {
+  const res = runSweep(root, o);
+  const settings = loadSettings(root);
+  if (settings.notices.channel !== 'email') return res;
+  const emailed = await emailNudges(root, res.nudged, { env: o.env, now: o.now, fetch: o.fetch, sleep: o.sleep, settings, ...(o.log ? { log: o.log } : {}), ...(o.onError ? { onError: o.onError } : {}) });
+  return { ...res, emailed };
+}
+
+async function main(argv) {
   const { flags } = parseArgs(argv, ['remote', 'today', 'now', 'out']);
-  const res = runSweep('.', {
+  const res = await sweep('.', {
     push: flags.push === true, remote: typeof flags.remote === 'string' ? flags.remote : 'origin',
     now: typeof flags.now === 'string' ? new Date(flags.now) : new Date(),
     today: typeof flags.today === 'string' ? flags.today : undefined,
@@ -167,5 +212,5 @@ function main(argv) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  try { process.exitCode = main(process.argv.slice(2)); } catch (e) { process.stderr.write(`${e.message}\n`); process.exitCode = 2; }
+  main(process.argv.slice(2)).then((c) => { process.exitCode = c; }, (e) => { process.stderr.write(`${e.message}\n`); process.exitCode = 2; });
 }

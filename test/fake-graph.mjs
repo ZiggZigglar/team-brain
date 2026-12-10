@@ -1,9 +1,11 @@
-// An in-memory fake of the few Microsoft Graph and Entra calls the SharePoint publisher makes.
+// An in-memory fake of the few Microsoft Graph and Entra calls the SharePoint publisher and the
+// mail sender (POST /users/{mailbox}/sendMail, kind 'sendmail') make.
 // Records every call. Never touches the network. Failures can be queued per call kind.
 const GRAPH = 'https://graph.microsoft.com/v1.0';
 
-export function createFakeGraph({ drive = 'drive-1', tenant = 'tenant-1', failures = {} } = {}) {
+export function createFakeGraph({ drive = 'drive-1', tenant = 'tenant-1', mailbox = 'brain@bluebird.example', failures = {} } = {}) {
   const calls = [];
+  const sent = []; // { mailbox, to, subject, contentType, content, saveToSentItems }
   const folders = new Map(); // path -> { id, permissions: [] }
   const files = new Map(); // path -> { body, contentType, id }
   const queued = Object.fromEntries(Object.entries(failures).map(([k, v]) => [k, [...v]]));
@@ -22,6 +24,18 @@ export function createFakeGraph({ drive = 'drive-1', tenant = 'tenant-1', failur
     if (u === `https://login.microsoftonline.com/${tenant}/oauth2/v2.0/token`) {
       const f = fail('token'); if (f) return failed(f);
       return json(200, { token_type: 'Bearer', expires_in: 3599, access_token: 'fake-access-token' });
+    }
+    const sm = /^https:\/\/graph\.microsoft\.com\/v1\.0\/users\/([^/]+)\/sendMail$/.exec(u);
+    if (sm && method === 'POST') {
+      const f = fail('sendmail'); if (f) return failed(f);
+      if (init.headers?.Authorization !== 'Bearer fake-access-token') return json(401, { error: { code: 'InvalidAuthenticationToken', message: 'no token' } });
+      if (decodeURIComponent(sm[1]) !== mailbox) return json(403, { error: { code: 'ErrorAccessDenied', message: 'secret-looking message text' } });
+      const b = JSON.parse(init.body);
+      sent.push({
+        mailbox: decodeURIComponent(sm[1]), to: b.message.toRecipients.map((r) => r.emailAddress.address).join(','),
+        subject: b.message.subject, contentType: b.message.body.contentType, content: b.message.body.content, saveToSentItems: b.saveToSentItems,
+      });
+      return new Response(null, { status: 202 });
     }
     if (!u.startsWith(`${GRAPH}/drives/${drive}/`)) return json(404, { error: { code: 'itemNotFound', message: 'wrong drive' } });
     if (init.headers?.Authorization !== 'Bearer fake-access-token') return json(401, { error: { code: 'InvalidAuthenticationToken', message: 'no token' } });
@@ -96,7 +110,7 @@ export function createFakeGraph({ drive = 'drive-1', tenant = 'tenant-1', failur
   };
   const seedFile = (path) => files.set(path, { body: 'old', contentType: 'text/html', id: `item-${nextId++}` });
   return {
-    fetch, calls, folders, files, seedFolder, seedFile,
+    fetch, calls, folders, files, sent, seedFolder, seedFile,
     kinds: () => calls.map((c) => c.kind),
     permissionsOf: (path) => (folders.get(path)?.permissions ?? []).filter((p) => p.grantedToV2?.group).map((p) => ({ group: p.grantedToV2.group.id, roles: p.roles })),
     bodies: (re) => calls.filter((c) => re.test(c.url)).map((c) => (c.body ? JSON.parse(c.body) : null)),

@@ -19,6 +19,8 @@
 //                     manual runs always go
 // The webhook is the TEAMS_WEBHOOK_URL environment variable (a GitHub secret); without it the
 // digest is still built (and written to the job summary) and the post is skipped with a log line.
+// Email mode (notices.channel "email"): the digest is emailed to the admin from the shared
+// mailbox instead (tools/lib/mail.mjs, secrets MAIL_TENANT_ID, MAIL_CLIENT_ID, MAIL_CLIENT_SECRET).
 import { readFileSync, existsSync, appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,6 +33,7 @@ import { CONFIG_PATH } from './lib/config.mjs';
 import { listIssues, TIMED_OUT_LABEL } from './lib/approvals.mjs';
 import { refusedEntries } from './lib/refused.mjs';
 import { fillCard, postCard } from './lib/cards.mjs';
+import { createMailer, mailCreds, missingMailSecrets, digestEmail } from './lib/mail.mjs';
 import { isEditorWindow, localWeekday, zonedTime } from './lib/schedule.mjs';
 import { runFiles } from './lib/runs.mjs';
 import { setOutput } from './lib/output.mjs';
@@ -141,14 +144,25 @@ function changeLine(c) {
 const short = (p) => p.replace(/^departments\//, '');
 
 /** The filled digest card. `repoUrl` is the https address the button opens. */
-export function digestCard(d, { repoUrl }) {
+/** The two short summary lines the card and the email share. */
+function summaries(d) {
   const changed = Object.entries(d.changes).map(([scope, c]) => [scope, changeLine(c)]).filter(([, l]) => l);
+  return {
+    changesSummary: changed.length ? changed.map(([s, l]) => `${s}: ${l}`).join('; ') : 'no changes',
+    staleSummary: d.stale.notes.length ? d.stale.notes.map((n) => `${short(n.path)} (${n.count})`).join(', ') : 'none',
+  };
+}
+
+/** The digest email for the admin: { subject, html }. */
+export const digestMail = (d, { repoUrl }) => digestEmail(d, { repoUrl, ...summaries(d) });
+
+export function digestCard(d, { repoUrl }) {
+  const { changesSummary, staleSummary } = summaries(d);
   return fillCard('digest', {
     company: d.company, week: d.today,
     pendingCount: d.approvals.pendingCount, overdueCount: d.approvals.overdue.length, pendingFlagDays: d.approvals.flagDays,
     timedOutCount: d.approvals.timedOut.length, staleCount: d.stale.count, refusedCount: d.refused.count,
-    changesSummary: changed.length ? changed.map(([s, l]) => `${s}: ${l}`).join('; ') : 'no changes',
-    staleSummary: d.stale.notes.length ? d.stale.notes.map((n) => `${short(n.path)} (${n.count})`).join(', ') : 'none',
+    changesSummary, staleSummary,
     refusedIds: d.refused.items,
     repoUrl,
   });
@@ -183,13 +197,24 @@ function defaultRepoUrl(env) {
  * Build the digest, write the job summary, and post the card.
  * @returns {{ digest: object, card: object, posted: boolean }}
  */
-export async function runDigest(root, { env = process.env, now = new Date(), today, webhookUrl, repoUrl, fetch, log = (l) => process.stdout.write(`${l}\n`), dryRun = false, summaryFile } = {}) {
+export async function runDigest(root, { env = process.env, now = new Date(), today, webhookUrl, repoUrl, fetch, sleep, log = (l) => process.stdout.write(`${l}\n`), dryRun = false, summaryFile } = {}) {
   const digest = buildDigest(root, { env, now, today });
   const url = repoUrl ?? defaultRepoUrl(env);
   if (!url) throw new Error('No repository address for the card button: set GITHUB_REPOSITORY (and GITHUB_SERVER_URL) or pass --repo-url.');
   const card = digestCard(digest, { repoUrl: url });
   const md = digestMarkdown(digest);
   if (summaryFile) appendFileSync(summaryFile, `${md}\n`);
+  const settings = loadSettings(root);
+  if (settings.notices.channel === 'email') {
+    const mail = digestMail(digest, { repoUrl: url });
+    if (dryRun) { log(`Would email ${settings.adminEmail || 'the admin'}: ${mail.subject}`); log(md); return { digest, card, mail, posted: false }; }
+    const missing = missingMailSecrets(env);
+    if (missing.length) { log(`::warning::Email notices are on but ${missing.join(', ')} is not set; the digest was not emailed (see the job summary).`); return { digest, card, mail, posted: false }; }
+    if (!settings.adminEmail) { log('::warning::admin.email is not a valid address; the digest was not emailed.'); return { digest, card, mail, posted: false }; }
+    await createMailer({ mailbox: settings.notices.mailbox, creds: mailCreds(env), fetch, sleep }).sendMail({ to: settings.adminEmail, ...mail });
+    log(`Digest for the week of ${digest.today} emailed to the admin.`);
+    return { digest, card, mail, posted: true };
+  }
   if (dryRun) {
     log(JSON.stringify(card, null, 2));
     log(md);

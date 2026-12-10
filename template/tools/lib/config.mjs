@@ -20,7 +20,12 @@ export const DEFAULT_THRESHOLDS = Object.freeze({
 
 export const DEFAULT_EDITOR = Object.freeze({ model: 'claude-sonnet-5-5', maxTurns: 30 });
 
-const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// How notices and approvals reach people: 'teams' (Teams cards and Power Automate) or
+// 'email' (Microsoft Graph, sent from one shared mailbox; see docs/EMAIL.md).
+export const NOTICE_CHANNELS = ['teams', 'email'];
+export const DEFAULT_NOTICES = Object.freeze({ channel: 'teams', mailbox: '' });
+
+export const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 // GitHub logins: letters, digits and single dashes, up to 39 characters.
 export const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 export const DEFAULT_BOT_LOGIN = 'github-actions';
@@ -49,17 +54,19 @@ export function applyDefaults(raw) {
     access: r.access ?? {},
     allowContactEmails: r.allowContactEmails ?? false,
     thresholds: { ...DEFAULT_THRESHOLDS, ...(isObj(r.thresholds) ? r.thresholds : {}) },
+    notices: r.notices === undefined || isObj(r.notices) ? { ...DEFAULT_NOTICES, ...r.notices } : r.notices,
     approvals: r.approvals === undefined || isObj(r.approvals) ? { serviceAccount: '', admins: [], botLogin: DEFAULT_BOT_LOGIN, ...r.approvals } : r.approvals,
   };
 }
 
 const KNOWN = {
-  top: ['company', 'timezone', 'admin', 'auth', 'departments', 'editor', 'access', 'allowContactEmails', 'sharepoint', 'approvals', 'thresholds'],
+  top: ['company', 'timezone', 'admin', 'auth', 'departments', 'editor', 'access', 'allowContactEmails', 'sharepoint', 'approvals', 'thresholds', 'notices'],
   person: ['name', 'email'],
   department: ['name', 'title', 'champion', 'addedOn'],
   editor: ['model', 'maxTurns'],
   sharepoint: ['enabled', 'siteId', 'driveId', 'privateSite'],
   approvals: ['serviceAccount', 'admins', 'botLogin'],
+  notices: Object.keys(DEFAULT_NOTICES),
   thresholds: Object.keys(DEFAULT_THRESHOLDS),
 };
 
@@ -91,6 +98,7 @@ export function validateConfig(c, { extraKeys = [] } = {}) {
   checkKeys(c.sharepoint, KNOWN.sharepoint, 'sharepoint', errors);
   checkKeys(c.approvals, KNOWN.approvals, 'approvals', errors);
   checkKeys(c.thresholds, KNOWN.thresholds, 'thresholds', errors);
+  checkKeys(c.notices, KNOWN.notices, 'notices', errors);
 
   if (!isStr(c.company)) errors.push('company is required (the company name)');
   if (!isValidTimezone(c.timezone)) errors.push(`timezone must be an IANA timezone like "America/Chicago" (got ${JSON.stringify(c.timezone)})`);
@@ -166,6 +174,16 @@ export function validateConfig(c, { extraKeys = [] } = {}) {
     }
     if (!Array.isArray(admins)) errors.push('approvals.admins must be a list of GitHub logins');
     else admins.forEach((a, i) => { if (typeof a !== 'string' || !LOGIN.test(a)) errors.push(`approvals.admins[${i}] must be a GitHub login`); });
+  }
+
+  if (!isObj(c.notices)) {
+    errors.push('notices must be an object');
+  } else {
+    const { channel, mailbox } = c.notices;
+    if (!NOTICE_CHANNELS.includes(channel)) errors.push(`notices.channel must be one of ${NOTICE_CHANNELS.join(', ')} (got ${JSON.stringify(channel)})`);
+    if (typeof mailbox !== 'string') errors.push('notices.mailbox must be text (the shared mailbox address)');
+    else if (channel === 'email' && !EMAIL.test(mailbox)) errors.push('notices.mailbox must be a valid email address (the shared mailbox) when notices.channel is email');
+    else if (mailbox !== '' && !EMAIL.test(mailbox)) errors.push('notices.mailbox must be a valid email address or empty');
   }
 
   if (!isObj(c.thresholds)) {

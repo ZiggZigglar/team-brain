@@ -2,7 +2,7 @@
 // config when one exists, else the defaults. Never throws on a missing or odd config.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { CONFIG_PATH, DEFAULT_THRESHOLDS, LOGIN, BOT_LOGIN, DEFAULT_BOT_LOGIN } from './config.mjs';
+import { CONFIG_PATH, DEFAULT_THRESHOLDS, LOGIN, BOT_LOGIN, DEFAULT_BOT_LOGIN, EMAIL } from './config.mjs';
 import { isValidTimezone, isIsoDate, todayIn } from './dates.mjs';
 
 export function loadSettings(repoRoot = '.') {
@@ -25,7 +25,13 @@ export function loadSettings(repoRoot = '.') {
     botLogin: typeof a.botLogin === 'string' && BOT_LOGIN.test(a.botLogin) ? a.botLogin : DEFAULT_BOT_LOGIN,
     admins: Array.isArray(a.admins) ? a.admins.filter((x) => typeof x === 'string' && LOGIN.test(x)) : [],
   };
-  return { thresholds, timezone, departments, allowContactEmails, approvals };
+  // Email mode needs a usable mailbox; anything else falls back to Teams (the default).
+  const n = raw && typeof raw.notices === 'object' && raw.notices ? raw.notices : {};
+  const mailbox = typeof n.mailbox === 'string' && EMAIL.test(n.mailbox) ? n.mailbox : '';
+  const notices = { channel: n.channel === 'email' && mailbox ? 'email' : 'teams', mailbox };
+  const admin = raw && typeof raw.admin === 'object' && raw.admin ? raw.admin : {};
+  const adminEmail = typeof admin.email === 'string' && EMAIL.test(admin.email) ? admin.email : '';
+  return { thresholds, timezone, departments, allowContactEmails, approvals, notices, adminEmail };
 }
 
 /** Today for a CLI run: `--today` flag if valid, else the company's timezone. */
