@@ -2,7 +2,7 @@
 // config when one exists, else the defaults. Never throws on a missing or odd config.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { CONFIG_PATH, DEFAULT_THRESHOLDS } from './config.mjs';
+import { CONFIG_PATH, DEFAULT_THRESHOLDS, LOGIN } from './config.mjs';
 import { isValidTimezone, isIsoDate, todayIn } from './dates.mjs';
 
 export function loadSettings(repoRoot = '.') {
@@ -19,7 +19,12 @@ export function loadSettings(repoRoot = '.') {
   const timezone = isValidTimezone(raw.timezone) ? raw.timezone : 'UTC';
   const departments = Array.isArray(raw.departments) ? raw.departments : [];
   const allowContactEmails = raw.allowContactEmails === true;
-  return { thresholds, timezone, departments, allowContactEmails };
+  const a = raw && typeof raw.approvals === 'object' && raw.approvals ? raw.approvals : {};
+  const approvals = {
+    serviceAccount: typeof a.serviceAccount === 'string' && LOGIN.test(a.serviceAccount) ? a.serviceAccount : '',
+    admins: Array.isArray(a.admins) ? a.admins.filter((x) => typeof x === 'string' && LOGIN.test(x)) : [],
+  };
+  return { thresholds, timezone, departments, allowContactEmails, approvals };
 }
 
 /** Today for a CLI run: `--today` flag if valid, else the company's timezone. */

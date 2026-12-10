@@ -1,0 +1,80 @@
+# team-brain approvals. Runs when a label is added to an issue.
+#
+#   approved  re-apply the change on the default branch, guard check, push, close, log
+#   rejected  delete the change branch, close, log
+#   undo      revert the applied change (inside the 7 day undo window)
+#
+# Who adds the labels: the Power Automate flow, signed in as a service account (a real
+# GitHub user, so these label events DO start this workflow; events made with the built-in
+# GITHUB_TOKEN never start other workflows, so nothing here depends on that). The tools
+# check the sender against `approvals.serviceAccount` (and `approvals.admins`) in
+# .team-brain/config.json and refuse everyone else. With no service account configured they
+# comment with setup instructions and change nothing.
+#
+# The event values (issue number, label, sender) are passed through env vars, never pasted
+# into the script text. The token lives in the steps that need it, handed to git as an
+# Authorization header through GIT_CONFIG_* (never written to .git/config or a URL).
+#
+# Branch protection on the default branch must let `github-actions[bot]` push, or this
+# workflow cannot land approved changes. See power-automate/APPROVAL-FLOW.md.
+name: Approvals
+
+on:
+  issues:
+    types: [labeled]
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: team-brain-approval
+  cancel-in-progress: false
+
+jobs:
+  act:
+    if: github.event.label.name == 'approved' || github.event.label.name == 'rejected' || github.event.label.name == 'undo'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the default branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Git identity for the approval commits
+        run: |
+          git config --global user.name "team-brain approvals"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Approve or reject
+        if: github.event.label.name == 'approved' || github.event.label.name == 'rejected'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE: ${{ github.event.issue.number }}
+          LABEL: ${{ github.event.label.name }}
+          SENDER: ${{ github.event.sender.login }}
+        run: |
+          header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$header"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="$header"
+          node tools/approval.mjs --issue "$ISSUE" --label "$LABEL" --sender "$SENDER" --push
+
+      - name: Undo
+        if: github.event.label.name == 'undo'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE: ${{ github.event.issue.number }}
+          SENDER: ${{ github.event.sender.login }}
+        run: |
+          header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$header"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="$header"
+          node tools/revert.mjs --issue "$ISSUE" --sender "$SENDER" --push

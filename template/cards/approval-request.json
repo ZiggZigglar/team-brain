@@ -1,0 +1,21 @@
+{
+  "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+  "type": "AdaptiveCard",
+  "version": "1.4",
+  "body": [
+    { "type": "TextBlock", "text": "Waiting for your answer: ${department}", "weight": "Bolder", "size": "Medium", "wrap": true },
+    { "type": "TextBlock", "text": "${title}", "wrap": true },
+    {
+      "type": "FactSet",
+      "facts": [
+        { "title": "Champion", "value": "${champion}" },
+        { "title": "Issue", "value": "#${issueNumber}" },
+        { "title": "Waiting", "value": "${waitingDays} days" }
+      ]
+    },
+    { "type": "TextBlock", "text": "Open the issue to read the change. Approve or reject it in the approval you were sent.", "isSubtle": true, "wrap": true }
+  ],
+  "actions": [
+    { "type": "Action.OpenUrl", "title": "Open the issue", "url": "${issueUrl}" }
+  ]
+}

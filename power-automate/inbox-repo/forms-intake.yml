@@ -1,0 +1,45 @@
+# Goes in the PRIVATE INBOX repo as .github/workflows/forms-intake.yml, together with
+# forms-intake.mjs at the repo root (copy both). The Power Automate flow sends a
+# repository_dispatch event of type `forms-intake`; this writes one inbox file.
+# Values are passed through env vars, never pasted into the script.
+name: Forms intake
+
+on:
+  repository_dispatch:
+    types: [forms-intake]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: forms-intake
+  cancel-in-progress: false
+
+jobs:
+  write:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Write the inbox file
+        env:
+          P_DEPARTMENT: ${{ github.event.client_payload.department }}
+          P_AUTHOR: ${{ github.event.client_payload.author }}
+          P_EMAIL: ${{ github.event.client_payload.email }}
+          P_BODY: ${{ github.event.client_payload.body }}
+          P_RESPONSE_ID: ${{ github.event.client_payload.responseId }}
+          P_SUBMITTED_AT: ${{ github.event.client_payload.submittedAt }}
+        run: |
+          git config user.name "team-brain forms intake"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          file="$(node forms-intake.mjs)"
+          git add -- "$file"
+          git commit -q -m "Forms item $(basename "$file" .md)"
+          for attempt in 1 2 3; do
+            git push -q && exit 0
+            git pull --rebase -q
+          done
+          exit 1

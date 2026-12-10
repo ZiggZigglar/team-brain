@@ -1,0 +1,20 @@
+{
+  "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+  "type": "AdaptiveCard",
+  "version": "1.4",
+  "body": [
+    { "type": "TextBlock", "text": "${company} brain: week of ${week}", "weight": "Bolder", "size": "Medium", "wrap": true },
+    {
+      "type": "FactSet",
+      "facts": [
+        { "title": "Waiting for a champion", "value": "${pendingCount}" },
+        { "title": "Waiting over 3 days", "value": "${overdueCount}" },
+        { "title": "Timed out", "value": "${timedOutCount}" },
+        { "title": "Stale facts", "value": "${staleCount}" }
+      ]
+    }
+  ],
+  "actions": [
+    { "type": "Action.OpenUrl", "title": "Open the issues", "url": "${repoUrl}" }
+  ]
+}

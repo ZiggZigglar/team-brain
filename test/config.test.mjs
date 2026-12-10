@@ -113,3 +113,20 @@ test('loadConfig reports missing and unparseable files', () => {
   writeFileSync(join(dir, '.team-brain', 'config.json'), '{ not json');
   assert.throws(() => loadConfig(dir), /not valid JSON/);
 });
+
+test('approvals default to no service account and no extra admins', () => {
+  const c = applyDefaults(minimal);
+  assert.deepEqual(c.approvals, { serviceAccount: '', admins: [] });
+  assert.deepEqual(validateConfig(c), []);
+});
+
+test('approvals: valid logins pass, odd ones are named in the error', () => {
+  const ok = applyDefaults({ ...minimal, approvals: { serviceAccount: 'bluebird-flow', admins: ['jane-doe'] } });
+  assert.deepEqual(validateConfig(ok), []);
+  assert.equal(ok.approvals.serviceAccount, 'bluebird-flow');
+  const bad = applyDefaults({ ...minimal, approvals: { serviceAccount: 'not a login', admins: ['ok-one', 'bad/one'] } });
+  const errors = validateConfig(bad);
+  assert.ok(errors.some((e) => e.includes('approvals.serviceAccount')));
+  assert.ok(errors.some((e) => e.includes('approvals.admins[1]')));
+  assert.ok(validateConfig(applyDefaults({ ...minimal, approvals: 'x' })).some((e) => e.includes('approvals must be an object')));
+});

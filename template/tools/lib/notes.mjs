@@ -82,13 +82,13 @@ export const isGeneratedIndex = (relFromDepartments) => /^[^/]+\/INDEX\.md$/.tes
 
 /**
  * Note files of a repo, as repo-relative paths: `company/*.md` (not README.md) and
- * `departments/<d>/**.md` (not INDEX.md, RULES.md, or anything in log/).
+ * `departments/<d>/**.md` (not INDEX.md, RULES.md, or anything in log/). `company/log/` is not a note either.
  * Archive files are included only with { includeArchive: true }.
  */
 export function listNoteFiles(repoRoot, { includeArchive = false } = {}) {
   const out = [];
   for (const f of listFiles(join(repoRoot, 'company'))) {
-    if (f.endsWith('.md') && !COMPANY_NOT_NOTES.has(f)) out.push(`company/${f}`);
+    if (f.endsWith('.md') && !COMPANY_NOT_NOTES.has(f) && !f.startsWith('log/')) out.push(`company/${f}`);
   }
   for (const d of listDepartments(repoRoot)) {
     for (const f of listFiles(join(repoRoot, 'departments', d))) {

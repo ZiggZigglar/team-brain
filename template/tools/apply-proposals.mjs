@@ -105,7 +105,7 @@ export function planNight(validated, { night, settings }) {
   return { changes, questions, refused: [...editorRefused, ...validated.refused] };
 }
 
-function snapshot(repoRoot) {
+export function snapshot(repoRoot) {
   const dir = mkdtempSync(join(tmpdir(), 'tb-before-'));
   for (const rel of ['company', 'departments', '.team-brain/config.json']) {
     const src = join(repoRoot, rel);

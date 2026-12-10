@@ -20,6 +20,8 @@ export const DEFAULT_THRESHOLDS = Object.freeze({
 export const DEFAULT_EDITOR = Object.freeze({ model: 'claude-sonnet-5-5', maxTurns: 30 });
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// GitHub logins: letters, digits and single dashes, up to 39 characters.
+export const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const DEPT_NAME = /^[a-z0-9][a-z0-9-]*$/;
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -36,6 +38,7 @@ export function applyDefaults(raw) {
     access: r.access ?? {},
     allowContactEmails: r.allowContactEmails ?? false,
     thresholds: { ...DEFAULT_THRESHOLDS, ...(isObj(r.thresholds) ? r.thresholds : {}) },
+    approvals: r.approvals === undefined || isObj(r.approvals) ? { serviceAccount: '', admins: [], ...r.approvals } : r.approvals,
   };
 }
 
@@ -111,6 +114,17 @@ export function validateConfig(c) {
         if (!isStr(c.sharepoint.driveId)) errors.push('sharepoint.driveId is required when sharepoint is enabled');
       }
     }
+  }
+
+  if (!isObj(c.approvals)) {
+    errors.push('approvals must be an object');
+  } else {
+    const { serviceAccount, admins } = c.approvals;
+    if (typeof serviceAccount !== 'string' || (serviceAccount !== '' && !LOGIN.test(serviceAccount))) {
+      errors.push('approvals.serviceAccount must be a GitHub login (or empty until the approval flow is set up)');
+    }
+    if (!Array.isArray(admins)) errors.push('approvals.admins must be a list of GitHub logins');
+    else admins.forEach((a, i) => { if (typeof a !== 'string' || !LOGIN.test(a)) errors.push(`approvals.admins[${i}] must be a GitHub login`); });
   }
 
   if (!isObj(c.thresholds)) {

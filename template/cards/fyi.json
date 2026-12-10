@@ -1,0 +1,13 @@
+{
+  "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+  "type": "AdaptiveCard",
+  "version": "1.4",
+  "body": [
+    { "type": "TextBlock", "text": "Brain updated: ${department}", "weight": "Bolder", "size": "Medium", "wrap": true },
+    { "type": "TextBlock", "text": "${title}", "wrap": true },
+    { "type": "TextBlock", "text": "Issue #${issueNumber}. The change is already merged. You have a few days to undo it.", "isSubtle": true, "wrap": true }
+  ],
+  "actions": [
+    { "type": "Action.OpenUrl", "title": "Open the issue", "url": "${issueUrl}" }
+  ]
+}
