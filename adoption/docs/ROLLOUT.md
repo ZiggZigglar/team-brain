@@ -4,7 +4,7 @@ Three steps for an administrator, in this order. Items marked "(verify)" could n
 confirmed from public documentation and need a check in your own admin console.
 
 Before you start you need the brain MCP server running over HTTPS (see
-`mcp/docs/ADD-TO-YOUR-MCP-SERVER.md`) at a URL like `https://brain-mcp.bluebird.example/mcp`.
+`mcp/docs/HOSTED-SERVER.md` for the ready-made server, or `mcp/docs/ADD-TO-YOUR-MCP-SERVER.md`) at a URL like `https://brain-mcp.bluebird.example/mcp`.
 
 ## 1. claude.ai (Team or Enterprise): org-wide connector
 

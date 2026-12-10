@@ -1,7 +1,10 @@
 # Add the brain tools to your MCP server
 
 This is for a developer at the company. You already run (or will run) a small remote MCP
-server that signs people in with your company login (Microsoft Entra). team-brain gives you
+server that signs people in with your company login (Microsoft Entra). If you do not, the
+ready-made server in `mcp/server/` does all of this for you: see
+[HOSTED-SERVER.md](HOSTED-SERVER.md). Its `src/auth.ts` is also a working example of the
+token checks below. team-brain gives you
 four ready-made tools for it: `search`, `read_note`, `whats_new` and `add_to_inbox`. You
 supply two things: who the signed-in person is, and a GitHub credential. team-brain does the
 rest, including access filtering and refusing secrets.

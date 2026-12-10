@@ -92,7 +92,9 @@ branches are deleted, nothing is pushed and the admin is alerted. Alerts reach t
 
 The MCP read tools return only the departments the signed-in person's groups allow, using the
 `access` map. Your server supplies the user and groups from its own sign-in; the model cannot
-choose them. Note paths are cleaned (no `..`, no absolute paths). The SharePoint publisher
+choose them. The hosted server in `mcp/server/` takes them from the Entra access token after
+checking its signature, issuer, audience, tenant, expiry and scope, and turns away a person
+whose token has too many groups to list (group overage) rather than guess. Note paths are cleaned (no `..`, no absolute paths). The SharePoint publisher
 sets matching folder permissions, but separation there only holds when `sharepoint.privateSite` is `true`: the publisher keeps inherited permissions, so anyone who can already read the document library can read the folders. Filtering applies to reads; the inbox is write-only through
 `add_to_inbox`.
 

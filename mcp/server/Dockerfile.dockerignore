@@ -1,0 +1,8 @@
+# Used by docker build -f mcp/server/Dockerfile (build context is the team-brain folder).
+**
+!mcp/server/package.json
+!mcp/server/package-lock.json
+!mcp/server/src/
+!mcp/src/
+!template/tools/lib/config.mjs
+!template/tools/lib/dates.mjs

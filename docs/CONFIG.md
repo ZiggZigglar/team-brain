@@ -24,7 +24,7 @@ validator, so a typo is reported in plain words.
 | `departments[].addedOn` | yes | today when added | Date like `2026-12-01`. Every change waits for approval for the first 30 days after it. |
 | `editor.model` | no | `claude-sonnet-5-5` | The model name the editor uses. For Bedrock, Vertex or Foundry use that provider's model name. |
 | `editor.maxTurns` | no | `30` | Whole number of 1 or more; caps how long the editor may work. |
-| `access` | no | `{}` | Map of Entra group id to a list of department names that group may read. Empty means everyone reads everything. `company/` is always readable. Unknown departments are an error. |
+| `access` | no | `{}` | Map of Entra group id to a list of department names that group may read. Empty means everyone reads everything. `company/` is always readable. Unknown departments are an error. The MCP server reads people's groups from their sign-in. The hosted server reads the `groups` claim and picks up a change to this map within 10 minutes (see [HOSTED-SERVER.md](../mcp/docs/HOSTED-SERVER.md)). |
 | `allowContactEmails` | no | `false` | When `true`, email addresses are allowed in facts. |
 | `sharepoint.enabled` | no | not set | `true` turns on the SharePoint publish workflow. |
 | `sharepoint.siteId`, `sharepoint.driveId` | when enabled | none | The site and document library ids. The tool uploads using `driveId`. |

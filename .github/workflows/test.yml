@@ -19,3 +19,17 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
       - run: npm test
+
+  mcp-server:
+    # The hosted MCP server's SDK wiring test. The root suite skips it because the SDK is
+    # installed only in mcp/server.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.18'
+      - run: npm ci
+        working-directory: mcp/server
+      - run: npm test
+        working-directory: mcp/server

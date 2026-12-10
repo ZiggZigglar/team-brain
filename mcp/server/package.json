@@ -1,0 +1,20 @@
+{
+  "name": "team-brain-mcp-server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Hosted company-wide MCP server for the team-brain tools, signed in with Microsoft Entra.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "start": "node src/server.ts",
+    "test": "node --test ../../test/mcp-server-sdk.test.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/node": "2.1.2",
+    "@modelcontextprotocol/server": "2.5.0",
+    "zod": "4.6.7"
+  }
+}

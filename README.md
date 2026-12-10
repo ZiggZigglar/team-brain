@@ -89,8 +89,11 @@ Setup is a script that asks questions and saves the answers in `team-brain.confi
    [power-automate/INTAKE-FORMS.md](power-automate/INTAKE-FORMS.md). With email, set up one
    shared mailbox and an Entra app as [docs/EMAIL.md](docs/EMAIL.md) explains (Forms intake
    still uses INTAKE-FORMS.md).
-4. Add the four brain tools to your MCP server:
-   [mcp/docs/ADD-TO-YOUR-MCP-SERVER.md](mcp/docs/ADD-TO-YOUR-MCP-SERVER.md).
+4. Give Claude the four brain tools. Pick one:
+   - Run the ready-made company server (`mcp/server/`, signs people in with Entra):
+     [mcp/docs/HOSTED-SERVER.md](mcp/docs/HOSTED-SERVER.md).
+   - Or add the tools to an MCP server you already run:
+     [mcp/docs/ADD-TO-YOUR-MCP-SERVER.md](mcp/docs/ADD-TO-YOUR-MCP-SERVER.md).
 5. Make Claude use the brain by default:
    [adoption/docs/ROLLOUT.md](adoption/docs/ROLLOUT.md).
 6. Optional: publish a read-only copy to SharePoint:
@@ -169,6 +172,10 @@ workflow by hand (the Actions tab, "Run workflow") and watch it.
   and that the deny rule for `Read(./gha-creds-*.json)` is honored by Grep.
 - Foundry: the `use_foundry` input and `ANTHROPIC_FOUNDRY_BASE_URL`.
 - MCP SDK: that your SDK version accepts the `instructions` option on the server constructor.
+- Hosted MCP server: that claude.ai and Claude Code can sign in to Entra with a fixed client id
+  (Entra has no dynamic client registration), Claude's redirect addresses, and how Entra
+  treats the `resource` parameter (marked "verify" in
+  [mcp/docs/HOSTED-SERVER.md](mcp/docs/HOSTED-SERVER.md)).
 - Power Automate: the exact GitHub connector action names, the concurrency settings for the
   loop and child flow, and the trigger concurrency setting.
 - Microsoft Graph: that `Sites.Selected` is enough to upload and invite; that an invite
@@ -197,6 +204,7 @@ template/      what setup copies into the company's main repo
   cards/                      Teams card templates (digest, FYI, refused alert, approval request)
   .github/workflows/          nightly editor, approvals and undo, daily sweep, digest, SharePoint
 mcp/           search, read_note, whats_new, add_to_inbox tool handlers and the SDK adapter
+  mcp/server/    the ready-made hosted MCP server (Entra sign-in, Dockerfile, own package.json)
 adoption/      org instructions, managed settings, an optional skill, rollout and SharePoint guides
 power-automate/  step-by-step flow guides, plus the small workflow the inbox repo runs
 examples/sample-company/   Bluebird Freight Co.: repo/, inbox/ and stand-in/proposals.json
