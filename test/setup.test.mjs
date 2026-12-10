@@ -639,7 +639,7 @@ test('the package test workflow runs npm test on push and pull_request with read
 });
 
 test('checkNodeVersion compares against 22.18.0', async () => {
-  const { checkNodeVersion } = await import('../scripts/lib/check-node.mjs');
+  const { checkNodeVersion } = await import('../lib/node-version.mjs');
   for (const v of ['22.18.0', '23.0.0', '100.0.0']) assert.equal(checkNodeVersion(v), null, v);
   for (const v of ['22.17.9', '21.99.0']) {
     assert.equal(checkNodeVersion(v), `team-brain needs Node.js 22.18 or newer. This computer has ${v}. Install a newer Node.js from https://nodejs.org and run setup again.`);
