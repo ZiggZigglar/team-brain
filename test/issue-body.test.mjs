@@ -55,8 +55,14 @@ test('titles name the department, type and note only', () => {
   assert.equal(issueTitle({ department: 'company', type: 'stale', note: 'company/holidays.md' }), '[company] Mark a fact stale in holidays.md');
 });
 
-test('@ in model text cannot mention anyone in the summary; the machine block keeps it raw', () => {
-  const body = formatIssueBody({ ...fields, reason: 'Ask @marco about it.' });
-  assert.ok(!body.split('-->')[1].includes('@marco'));
-  assert.match(body, /&#64;marco/);
+test('model-written text is shown as inline code: no links, images or mentions render', () => {
+  const body = formatIssueBody({ ...fields, reason: 'Ask @marco, see ![x](https://evil.example/a.png) and [y](https://evil.example) `ok`' });
+  const summary = body.split('-->')[1];
+  const why = summary.split('\n').find((l) => l.startsWith('**Why:**'));
+  assert.match(why, /^\*\*Why:\*\* `[^`]*`$/);
+  assert.ok(why.includes("'ok'"), 'backticks in the text cannot close the code span');
+  for (const l of summary.split('\n').filter((x) => x.startsWith('> ') || x.startsWith('**Why'))) {
+    assert.ok(!/(^|[^`])!?\[[^\]]*\]\(/.test(l.replace(/`[^`]*`/g, '')), `nothing renders outside code: ${l}`);
+  }
+  assert.match(summary, /> `- 2026-12-09 \(Dana Reyes, via MCP\): Dry van rate is 2\.40 dollars per mile\.`/);
 });

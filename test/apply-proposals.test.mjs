@@ -104,7 +104,7 @@ test('applies changes: branches, commits, auto-merge, issues with labels, counts
 
 test('refused item text is never echoed in gh calls or the result', () => {
   const fx = makeRepo();
-  const doc = { ...PROPOSALS, proposals: [...PROPOSALS.proposals, { id: 'p5', type: 'add', department: 'sales', note: 'departments/sales/pricing.md', line: '- 2026-12-09 (Dana Reyes, via MCP): Card 4111 1111 1111 1111 is on file.', reason: 'x', sources: ['dana1'] }] };
+  const doc = { ...PROPOSALS, proposals: [...PROPOSALS.proposals, { id: 'p5', type: 'add', department: 'sales', note: 'departments/sales/pricing.md', line: '- 2026-12-09 (Dana Reyes, via MCP): Dry van rate is now 2.40 dollars per mile, card 4111 1111 1111 1111.', reason: 'x', sources: ['dana1'] }] };
   const r = apply(fx, doc);
   const all = JSON.stringify(r) + readFileSync(fx.gh.logPath, 'utf8');
   assert.ok(!all.includes('SECRET-INSTRUCTION-TEXT'));
@@ -165,4 +165,12 @@ test('CLI dry run prints JSON and exits 0', () => {
   assert.equal(out.status, 'dry-run');
   assert.equal(out.plan.branches.length, 2);
   assert.deepEqual(fx.gh.calls(), []);
+});
+
+test('throwing the night away also removes new untracked notes', () => {
+  const fx = makeRepo({ financeAdded: '2026-01-01' });
+  const doc = { night: NIGHT, proposals: [{ ...PROPOSALS.proposals[2], note: 'departments/finance/sign-off.md', newNote: { title: 'Sign-off', description: 'Who signs off on large invoices.' } }] };
+  const r = apply(fx, doc, { guard: () => ({ ok: false, violations: [{ type: 'shrunk' }] }) });
+  assert.equal(r.status, 'thrown-away');
+  assert.equal(g(fx.root, 'status', '--porcelain', '--untracked-files=all'), '');
 });

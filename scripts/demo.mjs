@@ -54,7 +54,11 @@ export function runDemo({ quiet = false, keep = false } = {}) {
     const items = loadInboxItems(join(o.inbox, 'inbox'));
     const validation = validateProposals(doc, { night: DEMO_NIGHT, repoRoot: root, settings, items });
     say(`3. Validate: ${validation.valid.length} usable, ${validation.invalid.length} invalid, ${validation.refused.length} refused by the scanner.`);
-    for (const c of validation.converted) say(`   - ${c.id}: an agent tried to replace a person's fact, so it became a question for the champion.`);
+    const WHY = {
+      'agent-over-human': "an agent tried to replace a person's fact",
+      'older-over-newer': 'an older statement tried to replace a newer fact',
+    };
+    for (const c of validation.converted) say(`   - ${c.id}: ${WHY[c.why] ?? 'the change could not be applied as is'}, so it became a question for the champion.`);
 
     const dry = applyProposals(root, doc, { night: DEMO_NIGHT, settings, items, dryRun: true });
     say('4. Plan (dry run):');
@@ -74,7 +78,8 @@ export function runDemo({ quiet = false, keep = false } = {}) {
     say(`   Inbox files the workflow would delete: ${record.processed.length}.`);
     say();
     say(`Run record: .editor/runs/${DEMO_NIGHT}.json${keep ? ` in ${root}` : ''}`);
-    return { root, prescan, validation, plan: dry.plan, record, ghCalls, output: lines.join('\n'), cleanup };
+    // With keep: false the temp copy is deleted on return, so no root is handed back.
+    return { root: keep ? root : null, prescan, validation, plan: dry.plan, record, ghCalls, output: lines.join('\n'), cleanup };
   } catch (e) {
     cleanup();
     throw e;

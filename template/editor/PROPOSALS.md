@@ -54,16 +54,26 @@ the item id and the rule name only.
   or `reason`.
 - Lines are in the exact fact line format; targets are live fact lines that are really in
   the note; two entries may not change the same target line.
-- The new line must match one of its source items: same author, same agent flag
-  (`sourceType: agent`), same door, and the date of the item's `createdAt` (UTC or company
-  timezone). This stops a model from making an agent's fact look like a person's.
+- Every source of an `add` or `supersede` must have the line's author, agent flag
+  (`sourceType: agent`) and door, and the line date must be the `createdAt` date (UTC or
+  company timezone) of one of them. At least half of the line's content words (lowercase,
+  3 or more characters, common short words ignored, decimals like `2.40` kept whole) must
+  appear in the source items' text. This stops a model from putting an agent's words (or
+  any other text) under a person's name. Item text is only read for this check and is
+  never written anywhere.
+- An `add` whose fact text is already in the note is rejected.
+- A `question` that names a `target` must name a line that is really in the note.
 - **Human beats agent:** a `supersede` where an agent line would strike a person's line,
   or an older line would strike a newer one of the same rank, is turned into a `question`
   with `conflict: true`.
-- The safety scanner runs on `line`, `reason` and `newNote`; a hit refuses the entry (id
-  and rule name only).
-- Invalid entries are dropped and reported by id with short reasons that never repeat the
-  entry's text. Their source items stay in the inbox for another night.
+- The safety scanner runs on `line`, `target`, `reason` and `newNote`; a hit refuses the
+  entry (id and rule name only).
+- Invalid entries are dropped and reported with short reasons that never repeat the
+  entry's text. An entry whose `id` is not a safe id is reported by position (`#3`), so a
+  model-written id is never copied into committed files.
+- The validator returns `accounted`: the sources of valid and refused entries. Only those
+  inbox items are consumed. Items named only by invalid entries (including an entry that
+  reuses another entry's id), or by no entry at all, stay in the inbox for another night.
 
 ### When a change waits
 
@@ -101,7 +111,8 @@ line: - 2026-12-09 (Dana Reyes, via MCP): Dry van rate is 2.40 dollars per mile.
 `target` and `line` are empty when they do not apply. After the block comes a plain
 summary for the champion: what changes, the old line, the new line, the reason, conflict
 and unsure flags, stale information, and what to do next. Nothing from an inbox item
-appears except the proposed fact line.
+appears except the proposed fact line. Model-written text (old line, new line, reason) is
+shown as inline code, so links, images and @mentions never render.
 
 ## 3. Run record (`.editor/runs/<night>.json`)
 
@@ -130,22 +141,29 @@ safe to keep in history. Counts come from the real git diff, never from the mode
   "converted": [ { "id": "p2", "from": "supersede", "to": "question", "why": "agent-over-human" } ],
   "alerts": [],
   "processed": ["inbox/sales/20261209T150000Z-dana1.md"],
-  "retained": []
+  "retained": [],
+  "healthy": true
 }
 ```
 
-- `status`: `applied`, `no-proposals` (the editor wrote no file), `thrown-away` (a guard
+- `status`: `applied`, `no-proposals` (the editor wrote no file), `editor-failed` (the
+  Claude step did not succeed: nothing from its file is used), `thrown-away` (a guard
   check failed: nothing was kept), `workspace-changed` (the editor touched files other
   than the proposals file: nothing was kept) or `invalid-file` (the proposals file was not
   usable).
+- `healthy`: `true` only when the status is `applied` or `no-proposals` and there are no
+  pipeline alerts. The workflow's last step fails (red run) whenever it is not `true`.
 - `staleMarked` counts stale markers from editor proposals; `housekeepingStaleMarked`
   counts markers added by the 90-day stale tool.
 - `refused` lists editor refusals by inbox item id (rule `editor-refused`) and proposals
   the scanner refused by proposal id (scanner rule names).
 - `alerts` lists pipeline problems: `guard-failed`, `housekeeping-guard-failed`,
-  `issue-failed`, `workspace-changed`, `invalid-file`.
-- `processed`: inbox files to delete (quarantined items always; clean items only when the
-  night was applied). `retained`: clean items kept because their proposal was invalid.
+  `issue-failed`, `workspace-changed`, `invalid-file`, `editor-failed`, `no-proposals`
+  (clean items waited but the editor wrote nothing) and `unaccounted` (one per clean item
+  no usable entry named; id and rule `no-proposal`).
+- `processed`: inbox files to delete. Quarantined items always; a clean item only when the
+  night was applied and its id is in `accounted`. `retained`: every other clean item; it
+  stays in the inbox for another night.
 
 ## 4. Alert file (`.editor/alerts/<night>.json`)
 

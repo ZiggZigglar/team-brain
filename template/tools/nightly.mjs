@@ -15,6 +15,7 @@
 //
 // Usage: node nightly.mjs <step> [--root .] [--inbox .inbox] [--work .editor/work]
 //          [--today YYYY-MM-DD] [--push] [--remote origin] [--event <name>] [--now <iso>]
+//          [--editor-outcome success|failure|cancelled|skipped]
 // When GITHUB_OUTPUT is set, gate/editor-config/post also write step outputs there.
 import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync, appendFileSync, cpSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -90,15 +91,14 @@ export function stepValidate(o) {
   return { status: 'ok', valid: r.valid.length, invalid: r.invalid, refused: r.refused, converted: r.converted };
 }
 
-/** Run apply-proposals. Items behind invalid proposals are kept for another night. */
+/** Run apply-proposals. The result's `accounted` lists the inbox items the night may consume. */
 export function stepApply(o) {
   const path = join(o.root, PROPOSALS_FILE);
   let res;
   if (!existsSync(path)) res = { status: 'no-proposals', alerts: [] };
   else {
-    let doc;
     try {
-      doc = JSON.parse(readFileSync(path, 'utf8'));
+      const doc = JSON.parse(readFileSync(path, 'utf8'));
       res = applyProposals(o.root, doc, {
         night: o.night, settings: loadSettings(o.root), items: loadInboxItems(itemsDir(o)),
         env: o.env, push: o.push, remote: o.remote, guard: o.guard,
@@ -106,10 +106,6 @@ export function stepApply(o) {
     } catch (e) {
       if (!(e instanceof SyntaxError) && e.code !== BAD_PROPOSALS_FILE) throw e;
       res = { status: 'invalid-file', alerts: [{ kind: 'invalid-file', id: 'night', rules: ['proposals-file'] }] };
-    }
-    if (res.status === 'applied') {
-      const bad = new Set(res.invalid.map((x) => x.id));
-      res.retainIds = [...new Set(doc.proposals.filter((p) => p && bad.has(p.id) && Array.isArray(p.sources)).flatMap((p) => p.sources))];
     }
   }
   writeJson(workFile(o, 'apply.json'), res);
@@ -128,7 +124,7 @@ function housekeeping(o) {
   rmSync(snap, { recursive: true, force: true });
   if (!res.ok) {
     G(['reset', '-q', '--hard', 'HEAD']);
-    G(['clean', '-q', '-fd']);
+    G(['clean', '-q', '-fd', '--', 'departments', 'company']);
     return { counts: { staleMarked: 0, staleCleared: 0, archived: 0 }, alert: { kind: 'housekeeping-guard-failed', id: 'night', rules: [...new Set(res.violations.map((v) => v.type))] } };
   }
   G(['add', '-A', '--', 'departments', 'company', 'INDEX.md']);
@@ -148,12 +144,20 @@ export function stepFinish(o, applied = readJson(workFile(o, 'apply.json'), { st
     if (h.alert) alerts.push(h.alert);
   }
 
-  // Inbox paths: quarantined always go; clean ones only when the night was applied.
+  // Inbox paths. Quarantined items always go. A clean item goes only when the night was
+  // applied and a valid, refused or question entry names it in `sources`; the rest stay
+  // for another night and are alerted as unaccounted.
   const items = loadInboxItems(itemsDir(o));
-  const pathOf = Object.fromEntries(Object.values(items).map((it) => [it.id, `inbox/${it.path}`]));
-  const retained = applied.status === 'applied' ? (applied.retainIds ?? []).map((id) => pathOf[id]).filter(Boolean) : [];
-  const consumed = applied.status === 'applied' ? pre.clean.filter((p) => !retained.includes(p)) : [];
+  const idOf = Object.fromEntries(Object.values(items).map((it) => [`inbox/${it.path}`, it.id]));
+  const accounted = new Set(applied.status === 'applied' ? applied.accounted ?? [] : []);
+  const consumed = pre.clean.filter((p) => accounted.has(idOf[p]));
+  const retained = pre.clean.filter((p) => !consumed.includes(p));
   const processed = [...consumed, ...pre.quarantined.map((q) => q.path)];
+  if (applied.status === 'applied') {
+    for (const p of retained) alerts.push({ kind: 'unaccounted', id: idOf[p] ?? p.split('/').pop().replace(/\.md$/, ''), rules: ['no-proposal'] });
+  } else if (applied.status === 'no-proposals' && pre.clean.length > 0) {
+    alerts.push({ kind: 'no-proposals', id: 'night', rules: ['editor-wrote-nothing'] });
+  }
 
   const c = applied.counts ?? {};
   const quarantined = pre.quarantined.map(({ id, rules }) => ({ id, rules }));
@@ -175,6 +179,8 @@ export function stepFinish(o, applied = readJson(workFile(o, 'apply.json'), { st
     alerts,
     processed,
     retained,
+    // Healthy: the night ran as designed with nothing for the admin to look at.
+    healthy: alerts.length === 0 && (applied.status === 'applied' || applied.status === 'no-proposals'),
   }));
 
   writeJson(join(o.root, '.editor', 'runs', `${o.night}.json`), record);
@@ -188,15 +194,24 @@ export function stepFinish(o, applied = readJson(workFile(o, 'apply.json'), { st
   mkdirSync(o.work, { recursive: true });
   writeFileSync(workFile(o, 'processed.txt'), processed.length ? `${processed.join('\n')}\n` : '');
 
-  git(o.root, ['add', '-A'], o.env);
+  const paths = ['.editor/runs', '.editor/alerts', 'departments', 'company', 'INDEX.md'].filter((p) => existsSync(join(o.root, p)));
+  git(o.root, ['add', '-A', '--', ...paths], o.env);
   if (git(o.root, ['diff', '--cached', '--name-only'], o.env) !== '') {
     git(o.root, ['commit', '-q', '-m', `brain: nightly run ${o.night} (${record.status})`], o.env);
   }
   return record;
 }
 
-/** verify-workspace + apply + finish. */
+/**
+ * verify-workspace + apply + finish. `o.editorOutcome` is the Claude step's outcome; anything
+ * but 'success' (when given) means nothing from tonight's proposals is applied or consumed.
+ */
 export function stepPost(o) {
+  if (o.editorOutcome !== undefined && o.editorOutcome !== 'success') {
+    const applied = { status: 'editor-failed', alerts: [{ kind: 'editor-failed', id: 'night', rules: ['editor-step-failed'] }] };
+    writeJson(workFile(o, 'apply.json'), applied);
+    return stepFinish(o, applied);
+  }
   const v = stepVerifyWorkspace(o);
   let applied;
   if (!v.ok) {
@@ -221,7 +236,7 @@ function output(pairs) {
 }
 
 function main(argv) {
-  const { positional, flags } = parseArgs(argv, ['root', 'inbox', 'work', 'today', 'remote', 'event', 'now']);
+  const { positional, flags } = parseArgs(argv, ['root', 'inbox', 'work', 'today', 'remote', 'event', 'now', 'editor-outcome']);
   const step = positional[0];
   const root = typeof flags.root === 'string' ? flags.root : '.';
   const settings = loadSettings(root);
@@ -232,6 +247,7 @@ function main(argv) {
     inbox: typeof flags.inbox === 'string' ? flags.inbox : join(root, '.inbox'),
     work: typeof flags.work === 'string' ? flags.work : join(root, '.editor', 'work'),
     remote: typeof flags.remote === 'string' ? flags.remote : 'origin',
+    editorOutcome: typeof flags['editor-outcome'] === 'string' ? flags['editor-outcome'] : undefined,
   };
   const print = (v) => process.stdout.write(`${JSON.stringify(v, null, 2)}\n`);
   switch (step) {
@@ -254,7 +270,7 @@ function main(argv) {
     case 'finish':
     case 'post': {
       const r = step === 'post' ? stepPost(o) : stepFinish(o);
-      output({ status: r.status });
+      output({ status: r.status, healthy: r.healthy });
       print({ status: r.status, counts: r.counts, alerts: r.alerts });
       return 0;
     }

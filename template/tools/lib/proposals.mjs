@@ -3,7 +3,9 @@
 //
 // validateProposals(doc, options) returns
 //   { night, valid: [proposal], invalid: [{ id, errors }], refused: [{ id, rules }],
-//     converted: [{ id, from, to, why }] }
+//     converted: [{ id, from, to, why }], accounted: [inbox item ids] }
+// `accounted` holds the sources of valid and refused entries: the inbox items the night
+// may consume. Item bodies (options.items[id].body) are only read here, never returned.
 // Error messages never repeat a proposal's line, target or reason text, so they are safe
 // to put in logs and run records.
 import { existsSync, readFileSync } from 'node:fs';
@@ -55,6 +57,25 @@ function itemDates(item, timezone) {
   return [item.createdAt.slice(0, 10), todayIn(timezone || 'UTC', at)];
 }
 
+const STOPWORDS = new Set(('the and for are was were has have had with this that from now per its our your their there '
+  + 'they them then than not but all any each who what when which also only about after before over under more most some '
+  + 'such very can may must should would could will been into out off our you she him her his been being does did done '
+  + 'just like new old one two').split(' '));
+
+/** Content words: lowercase, 3+ characters, not stopwords; decimals like 2.40 and 5,000 stay whole. */
+export function contentWords(text) {
+  const words = String(text).toLowerCase().match(/[a-z0-9]+(?:[.,][0-9]+)*/g) ?? [];
+  return words.filter((w) => w.length >= 3 && !STOPWORDS.has(w));
+}
+
+/** True when at least half of the line's content words appear in the source text. */
+export function wordsCovered(lineText, sourceText) {
+  const words = contentWords(lineText);
+  if (words.length === 0) return false;
+  const have = new Set(contentWords(sourceText));
+  return words.filter((w) => have.has(w)).length * 2 >= words.length;
+}
+
 /**
  * True when a change must wait for the champion: company notes always, unknown departments
  * always, every change in a department added fewer than `newDepartmentReviewDays` days ago
@@ -77,7 +98,7 @@ function readLines(repoRoot, note) {
 
 function secretRules(p) {
   const rules = new Set();
-  const texts = [p.line, p.reason, p.newNote?.title, p.newNote?.description];
+  const texts = [p.line, p.target, p.reason, p.newNote?.title, p.newNote?.description];
   for (const t of texts) if (typeof t === 'string') for (const f of scan(t).findings) rules.add(f.rule);
   return [...rules];
 }
@@ -129,15 +150,21 @@ function checkEntry(raw, ctx) {
       else if (!isObj(p.newNote) || !isText(p.newNote.title) || !isText(p.newNote.description) || p.newNote.description.length < 20) {
         errors.push('a new note needs newNote { title, description (20 characters or more) }');
       }
-    } else if (needsTarget && !lines.includes(p.target)) errors.push('target line is not in the note');
+    } else {
+      if (target && !lines.includes(p.target)) errors.push('target line is not in the note');
+      if (p.type === 'add' && line && lines.some((l) => parseLine(l)?.text === line.text)) errors.push('the same fact text is already in the note');
+    }
   }
 
   if (ctx.items && needsLine && line) {
     const srcs = p.sources.map((id) => ctx.items[id]);
     if (srcs.some((s) => !s)) errors.push('a source is not a clean inbox item of tonight');
-    else if (!srcs.some((s) => s.author === line.author && (s.sourceType === 'agent') === line.agent
-      && s.door === line.door && itemDates(s, ctx.timezone).includes(line.date))) {
-      errors.push('line author, agent flag, door and date must match a source item');
+    else if (!srcs.every((s) => s.author === line.author && (s.sourceType === 'agent') === line.agent && s.door === line.door)) {
+      errors.push('every source must have the line author, agent flag and door');
+    } else if (!srcs.some((s) => itemDates(s, ctx.timezone).includes(line.date))) {
+      errors.push('line date must be the date of a source item');
+    } else if (!wordsCovered(line.text, srcs.map((s) => s.body ?? '').join('\n'))) {
+      errors.push('line wording must come from its source items');
     }
   }
   return { errors, p: { ...p, parsedLine: line, parsedTarget: target } };
@@ -166,12 +193,14 @@ export function validateProposals(doc, { night, repoRoot, settings = {}, items }
     repoRoot, items, timezone: settings.timezone,
     deptNames: new Set((settings.departments ?? []).filter(isObj).map((d) => d.name)),
   };
-  const out = { night: doc.night, valid: [], invalid: [], refused: [], converted: [] };
+  const out = { night: doc.night, valid: [], invalid: [], refused: [], converted: [], accounted: [] };
+  const account = (p) => { for (const s of p.sources) if (!out.accounted.includes(s)) out.accounted.push(s); };
   const seenIds = new Set();
   const seenTargets = new Set();
 
   doc.proposals.forEach((raw, i) => {
-    const id = isObj(raw) && typeof raw.id === 'string' ? raw.id : `#${i + 1}`;
+    // A model-written id is only repeated when it is a safe id; otherwise its position is used.
+    const id = isObj(raw) && typeof raw.id === 'string' && SAFE_ID.test(raw.id) ? raw.id : `#${i + 1}`;
     const { errors, p } = checkEntry(raw, ctx);
     if (!(isObj(raw) && typeof raw.id === 'string' && SAFE_ID.test(raw.id))) errors.unshift('id must be letters, digits, - and _ (up to 64)');
     else if (seenIds.has(raw.id)) errors.push('id is a duplicate');
@@ -184,7 +213,7 @@ export function validateProposals(doc, { night, repoRoot, settings = {}, items }
     if (errors.length) { out.invalid.push({ id, errors }); return; }
 
     const rules = secretRules(p);
-    if (rules.length) { out.refused.push({ id, rules }); return; }
+    if (rules.length) { out.refused.push({ id, rules }); account(p); return; }
 
     let entry = p;
     if (p.type === 'supersede') {
@@ -199,6 +228,7 @@ export function validateProposals(doc, { night, repoRoot, settings = {}, items }
     }
     const { parsedLine, parsedTarget, ...clean } = entry;
     out.valid.push(clean);
+    account(clean);
   });
   return out;
 }

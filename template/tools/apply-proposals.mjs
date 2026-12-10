@@ -28,14 +28,17 @@ const LABEL_INFO = {
   fyi: ['0E8A16', 'Already merged; for your information'],
 };
 
-/** Map of inbox item id -> item fields (no body) for every parseable item under `dir`. */
+/**
+ * Map of inbox item id -> item (with body, for the validator's wording check, and `path`
+ * relative to `dir`). Bodies stay in memory: nothing here writes them anywhere.
+ */
 export function loadInboxItems(dir) {
   const out = {};
   if (!dir || !existsSync(dir)) return out;
   for (const rel of listFiles(dir)) {
     if (!rel.endsWith('.md')) continue;
     const item = parseInboxItem(readFileSync(join(dir, rel), 'utf8'));
-    if (item) { const { body, ...rest } = item; out[item.id] = { ...rest, path: rel }; }
+    if (item) out[item.id] = { ...item, path: rel };
   }
   return out;
 }
@@ -138,7 +141,7 @@ export function applyProposals(repoRoot, doc, { night, settings = loadSettings(r
     added: 0, superseded: 0, staleMarked: 0, questions: plan.questions.length,
     refused: plan.refused.length, invalid: validated.invalid.length, merged: 0, waiting: 0,
   };
-  const common = { night, refused: plan.refused, invalid: validated.invalid, converted: validated.converted };
+  const common = { night, refused: plan.refused, invalid: validated.invalid, converted: validated.converted, accounted: validated.accounted };
   if (dryRun) {
     return {
       status: 'dry-run', ...common, counts,
@@ -161,6 +164,7 @@ export function applyProposals(repoRoot, doc, { night, settings = loadSettings(r
   const throwAway = () => {
     G(['checkout', '-q', '-f', defaultBranch]);
     G(['reset', '-q', '--hard', base]);
+    G(['clean', '-q', '-fd', '--', 'departments', 'company']);
     for (const b of made) G(['branch', '-q', '-D', b]);
   };
 
@@ -169,14 +173,18 @@ export function applyProposals(repoRoot, doc, { night, settings = loadSettings(r
     for (const c of plan.changes) {
       const parent = G(['rev-parse', 'HEAD']);
       const before = snapshot(repoRoot);
-      G(['checkout', '-q', '-b', c.branch]);
-      made.push(c.branch);
-      const path = join(repoRoot, c.note);
-      const text = existsSync(path) ? applyChange(readFileSync(path, 'utf8'), c, night) : newNote(c, night);
-      mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(path, text);
-      const res = guard(before, repoRoot);
-      rmSync(before, { recursive: true, force: true });
+      let res;
+      try {
+        G(['checkout', '-q', '-b', c.branch]);
+        made.push(c.branch);
+        const path = join(repoRoot, c.note);
+        const text = existsSync(path) ? applyChange(readFileSync(path, 'utf8'), c, night) : newNote(c, night);
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(path, text);
+        res = guard(before, repoRoot);
+      } finally {
+        rmSync(before, { recursive: true, force: true });
+      }
       if (!res.ok) { failed = { kind: 'guard-failed', id: c.id, rules: [...new Set(res.violations.map((v) => v.type))] }; break; }
       G(['add', '--', c.note]);
       G(['commit', '-q', '-m', `brain: ${c.type} in ${c.note} (${c.id})`]);
@@ -190,7 +198,8 @@ export function applyProposals(repoRoot, doc, { night, settings = loadSettings(r
       if (!res.ok) failed = { kind: 'guard-failed', id: 'night', rules: [...new Set(res.violations.map((v) => v.type))] };
     }
   } catch (e) {
-    throwAway();
+    // Never let a cleanup problem hide the error that caused it.
+    try { throwAway(); } catch (cleanupError) { e.message += ` (and cleanup failed: ${cleanupError.message})`; }
     throw e;
   } finally {
     rmSync(baseSnap, { recursive: true, force: true });

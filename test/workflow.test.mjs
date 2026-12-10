@@ -45,13 +45,38 @@ test('placeholders for setup are present and documented', () => {
   }
 });
 
-test('checkout, then the gate; every later step depends on the gate', () => {
+test('checkout and Node, then the gate; every later step depends on the gate', () => {
   const s = steps(yml());
   assert.ok(s.length >= 8);
   assert.match(s[0].body, /uses: actions\/checkout@v\d+/);
-  assert.match(s[1].body, /nightly\.mjs gate/);
-  assert.match(s[1].body, /id: gate/);
-  for (const step of s.slice(2)) assert.match(step.body, /if: .*steps\.gate\.outputs\.run == 'true'/, step.name);
+  assert.match(s[1].body, /uses: actions\/setup-node@v\d+/);
+  assert.match(s[2].body, /nightly\.mjs gate/);
+  assert.match(s[2].body, /id: gate/);
+  for (const step of s.slice(3)) assert.match(step.body, /if: .*steps\.gate\.outputs\.run == 'true'/, step.name);
+});
+
+test('no token is left where the model can read it', () => {
+  const text = yml();
+  const s = steps(text);
+  const checkouts = s.filter((x) => x.body.includes('actions/checkout@'));
+  assert.equal(checkouts.length, 2);
+  for (const c of checkouts) assert.match(c.body, /persist-credentials: false/, c.name);
+  const jobEnv = text.slice(text.indexOf('  nightly:'), text.indexOf('    steps:'));
+  assert.ok(!/TOKEN/.test(jobEnv), 'no token in the job-level env');
+  const claude = s.find((x) => x.body.includes('claude-code-action'));
+  assert.ok(!/GH_TOKEN|INBOX_TOKEN/.test(claude.body.replace(/github_token: \$\{\{ secrets\.GITHUB_TOKEN \}\}/, '')));
+  assert.match(claude.body, /blockReadsOutsideWorkingDirectories/);
+  assert.match(claude.body, /blockWritesOutsideWorkingDirectories/);
+  const push = s.find((x) => /git push origin|git push "\$/.test(x.body) && !x.body.includes('.inbox'));
+  assert.ok(push, 'a push step exists');
+  const inbox = s.find((x) => x.body.includes('working-directory: .inbox'));
+  assert.match(inbox.body, /INBOX_TOKEN: \$\{\{ secrets\.TEAM_BRAIN_INBOX_TOKEN \}\}/);
+  assert.match(inbox.body, /git pull --rebase/);
+  const post = s.find((x) => x.body.includes('nightly.mjs post'));
+  assert.match(post.body, /--editor-outcome "\$\{\{ steps\.claude\.outcome \}\}"/);
+  assert.match(post.body, /GH_TOKEN: \$\{\{ secrets\.GITHUB_TOKEN \}\}/);
+  const fail = s[s.length - 1];
+  assert.match(fail.body, /steps\.post\.outputs\.healthy != 'true'/);
 });
 
 test('both repos are checked out; inbox with its own token into .inbox', () => {
@@ -72,7 +97,7 @@ test('the Claude step uses the action with locked tools, model and turns from co
   const allowed = /--allowedTools "([^"]+)"/.exec(body)[1].split(',');
   assert.deepEqual(allowed, ['Read', 'Glob', 'Grep', 'Edit(./.editor/proposals.json)']);
   const denied = /--disallowedTools "([^"]+)"/.exec(body)[1].split(',');
-  for (const t of ['Bash', 'WebFetch', 'WebSearch']) assert.ok(denied.includes(t), t);
+  for (const t of ['Bash', 'WebFetch', 'WebSearch', 'Agent', 'Task', 'mcp__*', 'Read(./.git/**)', 'Read(./.inbox/.git/**)']) assert.ok(denied.includes(t), t);
   const order = s.map((x) => x.name);
   const at = (re) => order.findIndex((n, i) => re.test(s[i].body));
   assert.ok(at(/nightly\.mjs prescan/) < at(/claude-code-action/));

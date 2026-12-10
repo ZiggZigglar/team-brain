@@ -20,7 +20,9 @@ approve the ones that must wait.
    `- YYYY-MM-DD (Author Name, via DOOR): text` (agents:
    `- YYYY-MM-DD (Agent Name, agent, via DOOR): text`). Use the item's author, its door
    (`MCP` or `Forms`) and the date of its `createdAt`. Add `agent` exactly when the item's
-   `sourceType` is `agent`. Never change who said something.
+   `sourceType` is `agent`. Never change who said something. Every item in a line's
+   `sources` must come from that same author and door, and keep the item's own words
+   (light trimming is fine): the scripts reject a line whose wording is not in its items.
 2. **Find the right note.** Use the department of the item and the note that fits the
    topic. Make a new note only when no note fits (give it a `newNote` title and
    description).

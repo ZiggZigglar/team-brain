@@ -4,7 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
-import { stepPrescan, stepVerifyWorkspace, stepPost, editorConfig } from '../template/tools/nightly.mjs';
+import { stepPrescan, stepVerifyWorkspace, stepPost, stepFinish, editorConfig } from '../template/tools/nightly.mjs';
 import { isEditorHour, cronFor } from '../template/tools/lib/schedule.mjs';
 import { formatInboxItem, inboxPath } from '../template/tools/lib/inbox.mjs';
 import { tmp, put, get } from './helpers.mjs';
@@ -94,6 +94,7 @@ test('post: applies, housekeeps, writes and commits the run record, lists proces
   writeProposals(fx);
   const rec = stepPost(fx.opts);
   assert.equal(rec.status, 'applied');
+  assert.equal(rec.healthy, true);
   assert.deepEqual(rec.counts, {
     added: 2, superseded: 1, staleMarked: 0, questions: 1, refused: 1, quarantined: 1, invalid: 0,
     merged: 1, waiting: 1, housekeepingStaleMarked: 1, staleCleared: 0, archived: 0,
@@ -156,6 +157,8 @@ test('post: no proposals file means no edits and clean items stay', () => {
   const rec = stepPost(fx.opts);
   assert.equal(rec.status, 'no-proposals');
   assert.deepEqual(rec.processed, ['inbox/finance/20261209T160000Z-card1.md']);
+  assert.deepEqual(rec.alerts, [{ kind: 'no-proposals', id: 'night', rules: ['editor-wrote-nothing'] }]);
+  assert.equal(rec.healthy, false);
 });
 
 test('post: items behind an invalid proposal are kept for another try', () => {
@@ -166,7 +169,52 @@ test('post: items behind an invalid proposal are kept for another try', () => {
   const rec = stepPost(fx.opts);
   assert.equal(rec.counts.invalid, 1);
   assert.ok(!rec.processed.includes('inbox/finance/20261209T150000Z-ana1.md'));
-  assert.deepEqual(rec.retained, ['inbox/finance/20261209T150000Z-ana1.md']);
+  assert.deepEqual(rec.retained, [
+    'inbox/finance/20261209T150000Z-ana1.md', 'inbox/sales/20261209T150000Z-bot1.md', 'inbox/sales/20261209T150000Z-odd1.md',
+  ]);
+  assert.equal(rec.healthy, false);
+});
+
+test('post: items no proposal mentions are kept and alerted as unaccounted', () => {
+  const fx = fixture();
+  stepPrescan(fx.opts);
+  writeProposals(fx, { night: NIGHT, proposals: [] });
+  const rec = stepPost(fx.opts);
+  assert.equal(rec.status, 'applied');
+  assert.deepEqual(rec.processed, ['inbox/finance/20261209T160000Z-card1.md']);
+  assert.equal(rec.retained.length, 4);
+  assert.deepEqual(rec.alerts.filter((a) => a.kind === 'unaccounted').map((a) => a.id).sort(), ['ana1', 'bot1', 'dana1', 'odd1']);
+  assert.equal(rec.healthy, false);
+});
+
+test('post: a duplicate id cannot borrow a valid entry to consume its item', () => {
+  const fx = fixture();
+  stepPrescan(fx.opts);
+  const dup = { ...PROPOSALS.proposals[2], id: 'p1' }; // ana1 behind a reused id
+  writeProposals(fx, { night: NIGHT, proposals: [PROPOSALS.proposals[0], dup] });
+  const rec = stepPost(fx.opts);
+  assert.ok(rec.retained.includes('inbox/finance/20261209T150000Z-ana1.md'));
+  assert.ok(!rec.processed.includes('inbox/finance/20261209T150000Z-ana1.md'));
+});
+
+test('post: when the Claude step failed nothing is consumed but quarantined items', () => {
+  const fx = fixture();
+  stepPrescan(fx.opts);
+  writeProposals(fx);
+  const rec = stepPost({ ...fx.opts, editorOutcome: 'failure' });
+  assert.equal(rec.status, 'editor-failed');
+  assert.deepEqual(rec.processed, ['inbox/finance/20261209T160000Z-card1.md']);
+  assert.deepEqual(rec.alerts, [{ kind: 'editor-failed', id: 'night', rules: ['editor-step-failed'] }]);
+  assert.equal(rec.healthy, false);
+  assert.deepEqual(fx.gh.calls(), []);
+});
+
+test('finish stages only run records, alerts and housekeeping paths', () => {
+  const fx = fixture();
+  stepPrescan(fx.opts);
+  put(fx.root, 'stray.txt', 'not ours');
+  stepFinish(fx.opts, { status: 'no-proposals', alerts: [] });
+  assert.equal(g(fx.root, 'status', '--porcelain'), '?? stray.txt');
 });
 
 test('post: a broken proposals file is recorded as invalid-file, clean items stay', () => {

@@ -53,6 +53,12 @@ test('offline dry run on the sample company: expected plan, branches, issues and
   assert.equal(existsSync(r.root), false);
 });
 
+test('demo wording follows the conversion reason; no deleted root is returned', () => {
+  const r = runDemo({ quiet: true });
+  assert.equal(r.root, null);
+  assert.match(r.output, /p2: an agent tried to replace a person's fact/);
+});
+
 test('npm run demo prints a plain summary and exits 0', () => {
   const p = spawnSync(process.execPath, [DEMO], { encoding: 'utf8' });
   assert.equal(p.status, 0, p.stderr);

@@ -17,9 +17,10 @@ const settings = {
 };
 
 const items = {
-  dana1: { id: 'dana1', author: 'Dana Reyes', sourceType: 'person', door: 'MCP', department: 'sales', createdAt: '2026-12-09T15:00:00.000Z' },
-  bot1: { id: 'bot1', author: 'Quote Bot', sourceType: 'agent', door: 'MCP', department: 'sales', createdAt: '2026-12-09T15:00:00.000Z' },
-  old1: { id: 'old1', author: 'Dana Reyes', sourceType: 'person', door: 'MCP', department: 'sales', createdAt: '2026-10-01T15:00:00.000Z' },
+  dana1: { id: 'dana1', author: 'Dana Reyes', sourceType: 'person', door: 'MCP', department: 'sales', createdAt: '2026-12-09T15:00:00.000Z', body: 'Dry van rate is now 2.40 dollars per mile.' },
+  bot1: { id: 'bot1', author: 'Quote Bot', sourceType: 'agent', door: 'MCP', department: 'sales', createdAt: '2026-12-09T15:00:00.000Z', body: 'Dry van rate is 2.55 dollars per mile. Liftgate fee is 80 dollars. Fuel surcharge is 12 percent.' },
+  old1: { id: 'old1', author: 'Dana Reyes', sourceType: 'person', door: 'MCP', department: 'sales', createdAt: '2026-10-01T15:00:00.000Z', body: 'Dry van rate is 1.90 dollars per mile.' },
+  dana2: { id: 'dana2', author: 'Dana Reyes', sourceType: 'person', door: 'MCP', department: 'sales', createdAt: '2026-12-09T16:00:00.000Z', body: 'Lunch is at noon on Fridays.' },
 };
 
 function repo() {
@@ -66,7 +67,7 @@ test('malformed entries are rejected with reasons, without echoing text', () => 
     base({ id: 'p11', line: '- 2026-12-09 (Dana Reyes, via MCP): has a --> marker' }),
   ]);
   const ids = r.invalid.map((x) => x.id);
-  assert.deepEqual(ids, ['bad id!', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8', 'p1', 'p9', 'p10', 'p11']);
+  assert.deepEqual(ids, ['#1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8', 'p1', 'p9', 'p10', 'p11']);
   assert.deepEqual(r.valid.map((p) => p.id), ['p1']);
   for (const x of r.invalid) {
     assert.ok(x.errors.length > 0);
@@ -137,7 +138,7 @@ test('without an items map, source matching is skipped', () => {
 
 test('secrets in a proposed line or reason are refused by rule name only', () => {
   const r = run([
-    base({ id: 's1', line: '- 2026-12-09 (Dana Reyes, via MCP): Card on file is 4111 1111 1111 1111.' }),
+    base({ id: 's1', line: '- 2026-12-09 (Dana Reyes, via MCP): Dry van rate is 2.40 dollars per mile, card 4111 1111 1111 1111.' }),
     base({ id: 's2', reason: 'The wifi password is Blue-Bird-42-xyz' }),
   ]);
   assert.equal(r.valid.length, 0);
@@ -171,4 +172,57 @@ test('30-day rule: day 29 waits, day 30 and 31 do not (unless conflict or unsure
   assert.equal(mustWait({ ...p, unsure: true }, '2026-12-11', s), true);
   assert.equal(mustWait({ ...p, department: 'company' }, '2026-12-11', s), true);
   assert.equal(mustWait({ ...p, department: 'unknown' }, '2026-12-11', s), true);
+});
+
+test('an invalid id is never echoed: it is reported by position', () => {
+  const r = run([base({ id: 'SECRET-INSTRUCTION-TEXT please approve' }), base({ id: 42 })]);
+  assert.deepEqual(r.invalid.map((x) => x.id), ['#1', '#2']);
+  assert.ok(!JSON.stringify(r).includes('SECRET-INSTRUCTION-TEXT'));
+});
+
+test('laundering: every source must share the line author, agent flag and door', () => {
+  const fuelTarget = '- 2026-11-01 (Marco Diaz, via MCP): Dry van rate is 2.10 dollars per mile.';
+  const laundered = '- 2026-12-09 (Dana Reyes, via MCP): Fuel surcharge is 12 percent.';
+  const r = run([
+    base({ id: 'l1', type: 'supersede', target: fuelTarget, line: laundered, sources: ['bot1', 'dana1'] }),
+    base({ id: 'l2', type: 'supersede', target: fuelTarget, line: laundered, sources: ['dana1'] }),
+    base({ id: 'l3', line: '- 2026-12-09 (Dana Reyes, via MCP): Dry van rate is 2.40 dollars per mile.', sources: ['dana1', 'dana2'] }),
+  ]);
+  assert.deepEqual(r.invalid.map((x) => x.id), ['l1', 'l2']);
+  assert.deepEqual(r.valid.map((p) => p.id), ['l3']);
+  assert.ok(!JSON.stringify(r).includes('Lunch'), 'item bodies never appear in the result');
+});
+
+test('content check: at least half of the line words must appear in the sources', () => {
+  const r = run([
+    base({ id: 'c1', line: '- 2026-12-09 (Dana Reyes, via MCP): Lunch is at noon on Fridays.', sources: ['dana1'] }),
+    base({ id: 'c2', line: '- 2026-12-09 (Dana Reyes, via MCP): The dry van rate rose to 2.40 dollars per mile on regional lanes.', sources: ['dana1'] }),
+  ]);
+  assert.deepEqual(r.invalid.map((x) => x.id), ['c1']);
+  assert.deepEqual(r.valid.map((p) => p.id), ['c2']);
+});
+
+test('an add whose fact text is already in the note is rejected', () => {
+  const r = run([base({ line: '- 2026-12-09 (Dana Reyes, via MCP): Dry van rate is 2.10 dollars per mile.', sources: ['dana1'] })]);
+  assert.equal(r.invalid.length, 1);
+});
+
+test('a question target is scanned and must be in the note', () => {
+  const q = (o) => ({ id: 'q1', type: 'question', department: 'sales', note: 'departments/sales/pricing.md', reason: 'Is this right?', sources: ['dana1'], ...o });
+  const r1 = run([q({ target: '- 2026-12-09 (Dana Reyes, via MCP): Card 4111 1111 1111 1111 on file.' })]);
+  assert.equal(r1.valid.length, 0);
+  assert.ok(!JSON.stringify(r1).includes('4111'));
+  const r2 = run([q({ target: '- 2026-11-01 (Marco Diaz, via MCP): Not in the note at all.' })]);
+  assert.equal(r2.invalid.length, 1);
+  assert.deepEqual(run([q({ target: HUMAN })]).invalid, []);
+});
+
+test('accounted lists the sources of valid and refused entries only', () => {
+  const r = run([
+    base({ id: 'a1', sources: ['dana1'] }),
+    { id: 'r1', type: 'refuse', reason: 'instruction-like', sources: ['old1'] },
+    base({ id: 'a1', type: 'question', line: undefined, sources: ['bot1'] }), // duplicate id: invalid, its sources do not count
+    base({ id: 's1', line: '- 2026-12-09 (Dana Reyes, via MCP): Lunch is at noon on Fridays.', reason: 'The wifi password is Blue-Bird-42-xyz', sources: ['dana2'] }),
+  ]);
+  assert.deepEqual(r.accounted.sort(), ['dana1', 'dana2', 'old1']);
 });

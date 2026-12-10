@@ -29,8 +29,9 @@ const OPTIONAL = new Set(['branch', 'target', 'line']);
 const OPEN = '<!-- team-brain';
 
 const one = (v) => (v === undefined || v === null ? '' : String(v));
-// In the visible summary, `@name` would notify a GitHub user; show it as an entity instead.
-const shown = (v) => one(v).replaceAll('@', '&#64;');
+// Model-written text is shown as inline code, so links, images, mentions and other markdown
+// never render. A backtick inside the text would close the span, so it becomes a quote.
+const shown = (v) => `\`${one(v).replaceAll('`', "'")}\``;
 
 function checkValue(k, v) {
   if (v.includes('-->') || v.includes('<!--')) throw new Error(`${k} may not contain an HTML comment marker`);
