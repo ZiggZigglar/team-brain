@@ -31,19 +31,34 @@ const LABEL_INFO = {
 };
 
 /**
- * Map of inbox item id -> item (with body, for the validator's wording check, and `path`
- * relative to `dir`). Bodies stay in memory: nothing here writes them anywhere.
+ * Inbox items by id (with body, for the validator's wording check, and `path` relative to
+ * `dir`). Two files with the same id are BOTH left out (neither can be told apart from the
+ * other) and listed in `duplicates` (ids) and `duplicatePaths` (path -> id), so the night alerts
+ * them by id and keeps them in the inbox. Bodies stay in memory: nothing here writes them anywhere.
+ * @returns {{ items: Record<string, object>, duplicates: string[], duplicatePaths: Record<string, string> }}
  */
-export function loadInboxItems(dir) {
-  const out = {};
-  if (!dir || !existsSync(dir)) return out;
-  for (const rel of listFiles(dir)) {
-    if (!rel.endsWith('.md')) continue;
-    const item = parseInboxItem(readFileSync(join(dir, rel), 'utf8'));
-    if (item) out[item.id] = { ...item, path: rel };
+export function loadInboxItemsChecked(dir) {
+  const byId = new Map();
+  if (dir && existsSync(dir)) {
+    for (const rel of listFiles(dir)) {
+      if (!rel.endsWith('.md')) continue;
+      const item = parseInboxItem(readFileSync(join(dir, rel), 'utf8'));
+      if (!item) continue;
+      if (!byId.has(item.id)) byId.set(item.id, []);
+      byId.get(item.id).push({ ...item, path: rel });
+    }
   }
-  return out;
+  const items = {}, duplicates = [], duplicatePaths = {};
+  for (const [id, list] of byId) {
+    if (list.length === 1) { items[id] = list[0]; continue; }
+    duplicates.push(id);
+    for (const it of list) duplicatePaths[it.path] = id;
+  }
+  return { items, duplicates, duplicatePaths };
 }
+
+/** Map of inbox item id -> item; duplicate ids are left out (see loadInboxItemsChecked). */
+export const loadInboxItems = (dir) => loadInboxItemsChecked(dir).items;
 
 function bumpUpdated(content, night) {
   return content.replace(/^(---\r?\n[\s\S]*?^updated:)[ \t]*\S*[ \t]*$/m, `$1 ${night}`);

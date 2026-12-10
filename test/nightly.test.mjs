@@ -366,3 +366,17 @@ test('a same-night rerun writes <night>-2.json and suffixes a waiting branch tha
   const body = fx.gh.calls().filter((c) => c.argv[1] === 'create').at(-1).body;
   assert.match(body, new RegExp(`branch: brain/${NIGHT}/p3-2`));
 });
+
+test('post: duplicate inbox ids are kept, not used, and alerted by id only', () => {
+  const fx = fixture();
+  const twin = { id: 'dana1', author: 'Ana Lee', email: 'ana@bluebird.example', sourceType: 'person', door: 'Forms', department: 'finance', createdAt: '2026-12-09T17:00:00.000Z', body: 'TWIN-TEXT about invoices.' };
+  put(fx.root, join('.inbox', inboxPath(twin)), formatInboxItem(twin));
+  stepPrescan(fx.opts);
+  writeProposals(fx);
+  const rec = stepPost(fx.opts);
+  assert.ok(rec.alerts.some((a) => a.kind === 'duplicate-id' && a.id === 'dana1' && a.rules[0] === 'duplicate-inbox-id'));
+  assert.ok(rec.retained.includes('inbox/sales/20261209T150000Z-dana1.md'));
+  assert.ok(rec.retained.includes(`inbox/finance/20261209T170000Z-dana1.md`));
+  assert.ok(!JSON.stringify(rec).includes('TWIN-TEXT'));
+  assert.equal(rec.alerts.filter((a) => a.id === 'dana1').length, 1, 'one alert per duplicate id, no extra unaccounted alerts');
+});

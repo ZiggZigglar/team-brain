@@ -28,22 +28,24 @@ Read 2026-12-10 from Microsoft Learn; items marked "(verify)" were not confirmed
 
 ## Steps
 
-1. **Form.** Create one form per department. Questions: "Your name" (or let the flow use the
-   responder's name), "What should the team know?" (long text). Turn on "Record name".
+1. **Form.** Create one form per department, set to "Only people in my organization can
+   respond" with "Record name" turned on. One question: "What should the team know?" (long text).
+   Do not add a "Your name" question: the author is always the signed-in responder (from the
+   response details), so nobody can file a fact under someone else's name.
 2. **Inbox repo files.** Copy `power-automate/inbox-repo/forms-intake.mjs` to the root of the
    inbox repo and `forms-intake.yml` to its `.github/workflows/`.
 3. **Flow** (one per form):
    1. Trigger: Microsoft Forms **When a new response is submitted** (pick the form).
    2. Forms **Get response details** (Response Id from the trigger).
-   3. (Optional) Office 365 Users **Get user profile (V2)** (standard) for the responder's display
-      name and mail.
+   3. Office 365 Users **Get user profile (V2)** (standard) with the Responders' Email from the
+      response details, for the responder's display name and mail. Never use a typed-in name.
    4. GitHub **Create a repository dispatch event (Preview)**: repository = the inbox repo, event
       type `forms-intake`, client payload:
       ```json
       {
         "department": "sales",
-        "author": "<responder name>",
-        "email": "<responder email>",
+        "author": "<display name from the user profile>",
+        "email": "<mail from the user profile>",
         "body": "<answer to the long text question>",
         "responseId": "<Response Id>",
         "submittedAt": "<submit date, as 2026-12-10T14:02:00Z>"
@@ -51,8 +53,12 @@ Read 2026-12-10 from Microsoft Learn; items marked "(verify)" were not confirmed
       ```
       `department` is typed in by hand for each form (never taken from an answer). (verify) the
       field name for the payload in the action.
-4. **Test** with one harmless response. A file `inbox/<department>/<timestamp>-forms<id>.md`
-   should appear with `door: Forms`.
+4. **Test** with one harmless response. A file
+   `inbox/<department>/<timestamp>-forms-<department>-<response id>.md` should appear with
+   `door: Forms`. The department is part of the id because every form numbers its responses
+   from 1: Sales response 5 is `forms-sales-5`, Finance response 5 is `forms-finance-5`. If two
+   inbox files ever share an id, the nightly run uses neither, keeps both and alerts the admin
+   with the id only.
 
 ## Format written
 
@@ -64,7 +70,7 @@ sourceType: person
 door: Forms
 department: sales
 createdAt: 2026-12-10T14:02:00.000Z
-id: forms42
+id: forms-sales-42
 ---
 The text of the answer.
 ```

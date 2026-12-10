@@ -37,7 +37,10 @@ export function buildItem(p, now = new Date()) {
     if (typeof p.submittedAt !== 'string' || !ISO.test(p.submittedAt)) throw new Error('Forms payload field "submittedAt" is not valid');
     createdAt = new Date(p.submittedAt).toISOString();
   }
-  const id = `forms${responseId}`;
+  // One form per department, and each form numbers its own responses from 1: the department
+  // goes into the id so Sales response 5 and Finance response 5 stay two items.
+  const id = `forms-${department.toLowerCase()}-${responseId}`;
+  if (id.length > 64) throw new Error('Forms payload field "department" is too long for an inbox id');
   const stamp = createdAt.replace(/\.\d+Z$/, 'Z').replace(/[-:]/g, '');
   const head = { author, email, sourceType: 'person', door: 'Forms', department, createdAt, id };
   const text = `---\n${Object.entries(head).map(([k, v]) => `${k}: ${v}`).join('\n')}\n---\n${p.body.trim()}`;

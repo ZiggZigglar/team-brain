@@ -29,7 +29,7 @@ import { join, relative } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { prescan } from './prescan.mjs';
-import { applyProposals, loadInboxItems, publishPending, withIssues } from './apply-proposals.mjs';
+import { applyProposals, loadInboxItems, loadInboxItemsChecked, publishPending, withIssues } from './apply-proposals.mjs';
 import { validateProposals, BAD_PROPOSALS_FILE } from './lib/proposals.mjs';
 import { markStaleRepo } from './stale.mjs';
 import { archiveStruck } from './archive.mjs';
@@ -166,14 +166,18 @@ export function stepFinish(o, applied = readJson(workFile(o, 'apply.json'), { st
   // Inbox paths. Quarantined items always go. A clean item goes only when the night was
   // applied and a valid, refused or question entry names it in `sources`; the rest stay
   // for another night and are alerted as unaccounted.
-  const items = loadInboxItems(itemsDir(o));
+  const { items, duplicates, duplicatePaths } = loadInboxItemsChecked(itemsDir(o));
   const idOf = Object.fromEntries(Object.values(items).map((it) => [`inbox/${it.path}`, it.id]));
+  const isDuplicate = (p) => Object.hasOwn(duplicatePaths, p.replace(/^inbox\//, ''));
   const accounted = new Set(applied.status === 'applied' ? applied.accounted ?? [] : []);
-  const consumed = pre.clean.filter((p) => accounted.has(idOf[p]));
+  const consumed = pre.clean.filter((p) => !isDuplicate(p) && accounted.has(idOf[p]));
   const retained = pre.clean.filter((p) => !consumed.includes(p));
   const processed = [...consumed, ...pre.quarantined.map((q) => q.path)];
+  // Two inbox files with one id (for example a Forms id from before ids named the department):
+  // neither is used or deleted; the admin gets the id (never the text) and fixes it by hand.
+  for (const id of duplicates) alerts.push({ kind: 'duplicate-id', id, rules: ['duplicate-inbox-id'] });
   if (applied.status === 'applied') {
-    for (const p of retained) alerts.push({ kind: 'unaccounted', id: idOf[p] ?? p.split('/').pop().replace(/\.md$/, ''), rules: ['no-proposal'] });
+    for (const p of retained) if (!isDuplicate(p)) alerts.push({ kind: 'unaccounted', id: idOf[p] ?? p.split('/').pop().replace(/\.md$/, ''), rules: ['no-proposal'] });
   } else if (applied.status === 'no-proposals' && pre.clean.length > 0) {
     alerts.push({ kind: 'no-proposals', id: 'night', rules: ['editor-wrote-nothing'] });
   }

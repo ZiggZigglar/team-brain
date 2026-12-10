@@ -4,12 +4,13 @@ import { readFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
-import { applyProposals, applyChange, loadInboxItems } from '../template/tools/apply-proposals.mjs';
+import { applyProposals, applyChange, loadInboxItems, loadInboxItemsChecked } from '../template/tools/apply-proposals.mjs';
 import { diffCounts } from '../template/tools/lib/git.mjs';
 import { parseIssueBody } from '../template/tools/lib/issue-body.mjs';
 import { loadSettings } from '../template/tools/lib/settings.mjs';
 import { tmp, put, get } from './helpers.mjs';
 import { makeRepo, PROPOSALS, NIGHT, RATE_OLD, RATE_NEW, FEE, FEE_BOT, BILL_NEW, g } from './night-fixture.mjs';
+import { formatInboxItem, inboxPath } from '../template/tools/lib/inbox.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../template/tools/apply-proposals.mjs', import.meta.url));
 
@@ -185,4 +186,17 @@ test('throwing the night away also removes new untracked notes', () => {
   const r = apply(fx, doc, { guard: () => ({ ok: false, violations: [{ type: 'shrunk' }] }) });
   assert.equal(r.status, 'thrown-away');
   assert.equal(g(fx.root, 'status', '--porcelain', '--untracked-files=all'), '');
+});
+
+test('two inbox items with the same id are both left out and reported by id only', () => {
+  const dir = tmp();
+  const it = (dept, body) => ({ id: 'forms5', author: 'Ana Lee', email: 'ana@bluebird.example', sourceType: 'person', door: 'Forms', department: dept, createdAt: '2026-12-09T15:00:00.000Z', body });
+  put(dir, inboxPath(it('sales', 'Sales text ONE')).replace(/^inbox\//, ''), formatInboxItem(it('sales', 'Sales text ONE')));
+  put(dir, inboxPath(it('finance', 'Finance text TWO')).replace(/^inbox\//, ''), formatInboxItem(it('finance', 'Finance text TWO')));
+  const ok = { ...it('sales', 'fine'), id: 'ok1' };
+  put(dir, inboxPath(ok).replace(/^inbox\//, ''), formatInboxItem(ok));
+  const r = loadInboxItemsChecked(dir);
+  assert.deepEqual(Object.keys(r.items), ['ok1']);
+  assert.deepEqual(r.duplicates, ['forms5']);
+  assert.deepEqual(Object.keys(loadInboxItems(dir)), ['ok1']);
 });

@@ -8,7 +8,7 @@ const GOOD = { department: 'sales', author: 'Dana Reyes', email: 'dana@bluebird.
 
 test('a Forms payload becomes an inbox file with door Forms that the nightly tools can read', () => {
   const { path, text } = buildItem(GOOD, NOW);
-  assert.equal(path, 'inbox/sales/20261210T140200Z-forms42.md');
+  assert.equal(path, 'inbox/sales/20261210T140200Z-forms-sales-42.md');
   const item = parseInboxItem(text);
   assert.equal(item.door, 'Forms');
   assert.equal(item.sourceType, 'person');
@@ -38,4 +38,12 @@ test('a missing submittedAt falls back to the run time; the body may hold front 
   assert.equal(item.createdAt, '2026-12-10T14:03:04.000Z');
   assert.equal(item.author, 'Dana Reyes');
   assert.ok(item.body.includes('author: Evil'));
+});
+
+test('the same response number in two departments gives two different, safe ids', () => {
+  const a = parseInboxItem(buildItem({ ...GOOD, department: 'sales', responseId: '5' }, NOW).text);
+  const b = parseInboxItem(buildItem({ ...GOOD, department: 'finance', responseId: '5' }, NOW).text);
+  assert.equal(a.id, 'forms-sales-5');
+  assert.equal(b.id, 'forms-finance-5');
+  assert.throws(() => buildItem({ ...GOOD, department: 'd'.repeat(60), responseId: '123456789' }, NOW), /department/);
 });
