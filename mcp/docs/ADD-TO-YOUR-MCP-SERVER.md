@@ -19,7 +19,11 @@ departments a person can read.
   Keep it in your server's secret store, never in either repo.
 - The company config object from `.team-brain/config.json` in the main repo (departments,
   `access` map, `allowContactEmails`). Load it at startup with the package's
-  `lib/config.mjs` `parseConfig`, or fetch the file from the main repo yourself.
+  `lib/config.mjs` `parseConfig`, or fetch the file from the main repo yourself. The tools use
+  the object you pass, so a config loaded once at startup does not see a new department or
+  an `access` change until your server restarts. Either restart the server after such a
+  change, or keep a small cache that fetches the file again after a few minutes (for
+  example, re-read it when the cached copy is older than 10 minutes).
 
 ## Steps
 

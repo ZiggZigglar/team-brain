@@ -137,7 +137,8 @@ workflow by hand (the Actions tab, "Run workflow") and watch it.
   accepts a group object id; that `grantedToV2.group` appears in permission lists; that
   `inheritedFrom` is always present on inherited grants; and whether SharePoint shows the
   HTML pages or downloads them.
-- Branch protection or rulesets must allow `github-actions[bot]` to push to the default branch.
+- Branch protection or rulesets must allow `github-actions[bot]` to push to the default branch
+  (the nightly editor, the approval and undo workflows, and the weekly digest marker push there).
 - `gh` 2.48 or newer on the runner (`gh api --paginate --slurp`).
 - The claude.ai admin steps for the org connector and org instructions (marked "verify" in
   [adoption/docs/ROLLOUT.md](adoption/docs/ROLLOUT.md)).

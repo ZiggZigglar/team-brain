@@ -32,8 +32,10 @@ There are two doors.
 ## Step 2: the nightly run (2 AM company time)
 
 The workflow `nightly-editor.yml` runs the steps below in order. GitHub schedules are in
-UTC, so setup writes the one or two UTC times that can be 2 AM in your timezone, and a gate
-step skips the run that is not 2 AM local.
+UTC, so setup writes the one or two UTC times that can be 2 AM in your timezone. A gate step
+lets a scheduled run go at 2 or 3 AM local (3 AM covers a late cron and the spring-forward
+night, when 2 AM does not exist) and skips a night that already has a run record, so nothing
+runs twice. A manual run (Run workflow in the Actions tab) always goes.
 
 1. Pre-scan (no AI). Every inbox item goes through the safety scanner. Flagged items are
    deleted from the inbox checkout before Claude runs, so the editor never reads them. The
@@ -47,14 +49,25 @@ step skips the run that is not 2 AM local.
 4. Validate. A plain script checks every entry. It rejects a line whose author, door or date
    does not match the inbox items it came from, with fewer than half of its words, or any number, not found in those items, or that contains a secret. A newer agent line
    aimed at a person's fact becomes a question instead of a change.
-5. Apply. Each valid change gets its own branch (`brain/<night>/<id>`), commit and GitHub
-   issue. Questions become issues only.
+5. Apply. Each valid change gets its own branch (`brain/<night>/<id>`) and commit, locally.
+   Changes that do not wait are merged into the default branch.
 6. Guard. The fact-loss guard compares before and after. If any fact line vanished (a struck
    line counts as present) or a note shrank by more than 10 percent, everything the night did
    is thrown away and the admin is alerted (see the note on alerts in step 2).
 7. Housekeeping. Old facts get a `[stale]` marker, struck lines older than 30 days move to
    the department's `archive/` folder, `INDEX.md` files are rebuilt from each note's labels,
-   a run record is written, and processed inbox files are removed from the inbox repo.
+   and a run record is written to `.editor/runs/<night>.json`.
+8. Push. The default branch is pushed. If someone else pushed while the editor ran, nothing
+   is forced: the run fails, nothing below happens, and the inbox is kept, so the next run
+   files the same items again from the new tip (no issue or branch exists yet, so nothing is
+   filed twice).
+9. Publish, only after a successful push. Waiting branches are pushed, every change and
+   question gets its GitHub issue, Teams notices go out, and the processed inbox files are
+   removed from the inbox repo.
+
+To run the editor again on the same day, start the workflow by hand. The rerun gets its own
+record (`.editor/runs/<night>-2.json`), and a waiting branch whose name is already taken gets
+a `-2` suffix; the issue names the branch actually used.
 
 Counts in every report come from the real git diff, never from what the model says.
 
@@ -69,6 +82,11 @@ Rules for who wins:
   question for the champion.
 - Newer beats older for two lines of the same rank.
 - Instruction-like text is never filed as a fact.
+
+To reconfirm a fact (for example one marked `[stale]`), send it again through the inbox, saying
+it is still true. The editor supersedes the old line with a new dated line from you, so the
+old line is struck and the fact counts as fresh again. Nobody writes a `(reconfirmed ...)`
+marker by hand.
 
 ## Step 3: approval
 
@@ -87,7 +105,8 @@ note. Only the approval service account and listed admins can add those labels.
 
 Everything else merges on its own and the champion gets an FYI. The issue carries `fyi` and
 `undo-window`. For 7 days the champion can add `undo`, and the revert workflow undoes that
-one commit. No answer after 7 days means Keep.
+one change: an added line is removed, a replaced line comes back unstruck, a stale marker is
+dropped. Later changes to the same note stay. No answer after 7 days means Keep.
 
 The daily sweep also marks an approval that waited 28 days `timed-out` (it stays open) and
 re-runs any label whose workflow run was dropped. The weekly digest, Monday 8 AM company
@@ -104,10 +123,10 @@ per department, with folder permissions from the same map. It is a read-only cop
 
 | Workflow | When | What it does |
 | --- | --- | --- |
-| Nightly editor | 2 AM company time | Steps 1 to 7 above |
+| Nightly editor | 2 AM company time (3 AM if late) | Steps 1 to 9 above |
 | Approvals | on a label | Approve, reject or undo a change |
 | Sweep | daily | Ends undo windows, marks 28-day timeouts, re-runs dropped labels |
-| Weekly digest | Monday 8 AM | A Teams card for the admin |
+| Weekly digest | Monday 8 AM (9 AM if late), once a week | A Teams card for the admin; it commits a small marker, `.editor/digests/<day>.json` |
 | SharePoint publish | 3 AM, only if enabled | HTML copy of the active notes |
 
 ## Who signs in to Claude

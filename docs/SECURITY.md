@@ -100,8 +100,13 @@ sets matching folder permissions, but separation there only holds when `sharepoi
 
 - Scanning is pattern-based (regular expressions and checksums), not understanding. It
   prefers precision for noisy rules, so an oddly written secret, or one split across words,
-  can get through. The editor is also told to refuse secrets, but it is not a security
-  control.
+  can get through. For example, a plain-word password after extra words ("the password for
+  the dock tablet is now bluebird") is not caught. The editor is also told to refuse
+  secrets, but it is not a security control.
+- A refused or quarantined item does not turn the nightly run red on its own: the admin
+  hears about it from the Teams alert and the weekly digest. Without Teams, check
+  `.editor/alerts/` in the brain repo (ids and rule names only). A refused proposal lists its
+  source inbox item ids, so you know which item to purge from the inbox repo's history.
 - The instruction rule is a pattern check. Cleverly worded injection may pass it; the
   structural defenses above (locked tools, validator, guard, approvals) are what contain it.
 - The MCP door scans the text, but the Forms door does not, until the nightly pre-scan.
@@ -111,5 +116,10 @@ sets matching folder permissions, but separation there only holds when `sharepoi
 - Access filtering depends on your MCP server passing the right groups. With an access map
   set, a server that passes no groups shows people only `company/`, and wrong groups show
   the wrong departments. With an empty map everyone reads everything.
+- MCP search matches only plain ASCII letters, digits and a few signs (`$ . % -`) in a query.
+  Any other character splits a word, so accented or non-Latin search terms are cut short or
+  dropped.
+- `read_note` fetches the full file tree of the brain repo on every call (to check the path
+  and refuse symlinks), which costs one GitHub request per read on a large repo.
 - Several behaviors have not been checked against the live services; see "Before your first
   live run" in the [README](../README.md).

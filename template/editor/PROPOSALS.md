@@ -4,8 +4,9 @@ This page describes the files the nightly editor pipeline reads and writes:
 
 1. `.editor/proposals.json`, written by the Claude editor (not committed).
 2. The GitHub issue body opened for each change (read by the approval workflow).
-3. `.editor/runs/<night>.json`, the run record (committed; read by the weekly digest).
-4. `.editor/alerts/<night>.json`, the admin alert file (committed).
+3. `.editor/runs/<night>.json`, the run record (committed; read by the weekly digest). A
+   same-night rerun writes `<night>-2.json` (then `-3`, ...) and never overwrites a record.
+4. `.editor/alerts/<night>.json`, the admin alert file (committed; same name as its record).
 5. `processed.txt`, the inbox files the workflow deletes from the inbox repo.
 
 None of these files ever holds the text of a refused or quarantined inbox item. They carry
@@ -117,7 +118,12 @@ shown as inline code, so links, images and @mentions never render.
 ## 3. Run record (`.editor/runs/<night>.json`)
 
 Committed to the main repo by `tools/nightly.mjs finish`. It holds no inbox text, so it is
-safe to keep in history. Counts come from the real git diff, never from the model.
+safe to keep in history. Counts come from the real git diff, never from the model. The issue
+addresses (`issue`) are null until `tools/nightly.mjs publish` runs after the default branch
+was pushed; publish then fills them in (and adds any `branch-push-failed` or `issue-failed`
+alerts) in a small extra commit. A refused proposal lists its source inbox item ids in
+`sources` (ids only), so the admin knows which item to purge from the inbox repo's history.
+Two inbox files with the same id are both kept and alerted as `duplicate-id`.
 
 ```json
 {
@@ -135,7 +141,7 @@ safe to keep in history. Counts come from the real git diff, never from the mode
       "diff": { "added": 1, "superseded": 1, "staleMarked": 0, "staleCleared": 0, "archived": 0 } }
   ],
   "questions": [ { "id": "p2", "department": "sales", "note": "...", "issue": "...", "convertedFrom": "supersede" } ],
-  "refused": [ { "id": "odd1", "rules": ["editor-refused"] } ],
+  "refused": [ { "id": "odd1", "rules": ["editor-refused"] }, { "id": "p7", "rules": ["api-key"], "sources": ["dana3"] } ],
   "quarantined": [ { "id": "card1", "rules": ["card-number"] } ],
   "invalid": [ { "id": "p9", "errors": ["line is not in the exact fact line format"] } ],
   "converted": [ { "id": "p2", "from": "supersede", "to": "question", "why": "agent-over-human" } ],

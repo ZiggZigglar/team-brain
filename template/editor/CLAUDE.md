@@ -35,6 +35,10 @@ approve the ones that must wait.
    and agent). An older item never replaces a newer fact; write a `question`.
 7. **Stale.** If an item says an existing fact is out of date but gives no new value,
    propose `stale` on that fact.
+   **Reconfirm.** If an item says an existing fact (stale or not) is still true, propose a
+   `supersede`: `target` is the exact old line (with its ` [stale]` marker if it has one) and
+   `line` is the same fact as a new dated line from the item's author, with a reason like
+   "reconfirmed by <author>". Never write ` (reconfirmed ...)` or ` [stale]` yourself.
 8. **Mark conflicts and doubts.** Set `conflict: true` when the item disagrees with a fact
    in the notes in a way the champion should look at. Set `unsure: true` whenever you are
    not confident about the note, the wording or the meaning. These changes wait for the
