@@ -7,13 +7,13 @@ import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SAFE_ID } from './proposals.mjs';
+import { RULE } from './refused.mjs';
 import { isIsoDate } from './dates.mjs';
 
 export const CARD_NAMES = ['digest', 'fyi', 'refused-alert', 'approval-request'];
 // cards/ sits next to tools/ in the company repo (and in template/ in this package).
 const CARDS_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'cards');
 const PLACEHOLDER = /\$\{([A-Za-z][A-Za-z0-9]*)\}/g;
-const RULE = /^[a-z0-9][a-z0-9-]{0,40}$/;
 const MAX_TEXT = 200;
 const MAX_LIST = 25;
 

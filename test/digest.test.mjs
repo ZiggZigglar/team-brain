@@ -167,3 +167,23 @@ test('CLI: gate runs Monday 8 AM company time (manual runs always go); --dry-run
   assert.equal(skip.status, 0, skip.stderr);
   assert.match(skip.stdout, /TEAMS_WEBHOOK_URL is not set/);
 });
+
+test('consecutive digests do not overlap: the window starts at the previous digest, Monday 8 AM company time', () => {
+  const { root, gh } = makeDigestRepo({ boundary: true });
+  const d = buildDigest(root, { env: gh.env, now: NOW });
+  // The 02:00 commit and the record dated on `from` belong to the previous digest; the 12:00 commit is new.
+  assert.equal(d.changes.company.added, 2, 'the late fact and the December holiday only');
+  assert.equal(d.changes.company.commits, 2, 'the 12:00 commit and the holiday commit');
+  assert.ok(!d.refused.items.some((i) => i.id === 'covered1'), 'a record on the previous Monday is not repeated');
+  assert.equal(d.refused.count, 3);
+});
+
+test('the window start follows the company timezone (Monday 8 AM Chicago is 14:00 UTC)', () => {
+  const { root, gh } = makeDigestRepo({ boundary: true });
+  const cfg = JSON.parse(readFileSync(join(root, '.team-brain/config.json'), 'utf8'));
+  cfg.timezone = 'America/Chicago';
+  put(root, '.team-brain/config.json', JSON.stringify(cfg));
+  // 12:00Z on the 30th is before 14:00Z, so both November 30 commits belong to the previous digest.
+  const d = buildDigest(root, { env: gh.env, now: new Date('2026-12-07T14:03:00Z') });
+  assert.equal(d.changes.company.added, 1, 'only the December holiday');
+});

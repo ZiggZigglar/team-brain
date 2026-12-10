@@ -111,6 +111,7 @@ export function validateConfig(c) {
       errors.push('sharepoint must be an object');
     } else {
       if (typeof c.sharepoint.enabled !== 'boolean') errors.push('sharepoint.enabled must be true or false');
+      if (c.sharepoint.privateSite !== undefined && typeof c.sharepoint.privateSite !== 'boolean') errors.push('sharepoint.privateSite must be true or false');
       if (c.sharepoint.enabled === true) {
         if (!isStr(c.sharepoint.siteId)) errors.push('sharepoint.siteId is required when sharepoint is enabled');
         if (!isStr(c.sharepoint.driveId)) errors.push('sharepoint.driveId is required when sharepoint is enabled');

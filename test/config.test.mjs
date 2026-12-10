@@ -135,3 +135,11 @@ test('approvals.botLogin can be overridden (GitHub App token) and is validated',
   assert.deepEqual(validateConfig(applyDefaults({ ...minimal, approvals: { botLogin: 'my-app[bot]' } })), []);
   assert.ok(validateConfig(applyDefaults({ ...minimal, approvals: { botLogin: 'not a login' } })).some((e) => e.includes('approvals.botLogin')));
 });
+
+test('sharepoint.privateSite must be true or false when given', () => {
+  const base = { ...minimal, sharepoint: { enabled: true, siteId: 's', driveId: 'd' } };
+  assert.deepEqual(validateConfig(applyDefaults({ ...base, sharepoint: { ...base.sharepoint, privateSite: true } })), []);
+  assert.deepEqual(validateConfig(applyDefaults({ ...base, sharepoint: { ...base.sharepoint, privateSite: false } })), []);
+  const bad = validateConfig(applyDefaults({ ...base, sharepoint: { ...base.sharepoint, privateSite: 'yes' } }));
+  assert.ok(bad.some((e) => /sharepoint\.privateSite must be true or false/.test(e)));
+});

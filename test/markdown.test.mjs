@@ -57,6 +57,11 @@ test('links: only http(s) and relative are links; everything else is plain text'
   assert.equal(safeHref('//evil.example'), null);
   assert.equal(safeHref('java\nscript:alert(1)'), null);
   assert.equal(safeHref('&#106;avascript:alert(1)') === null || !/^javascript:/i.test(safeHref('&#106;avascript:alert(1)')), true);
+  for (const enc of ['&#106;avascript:alert(1)', '&#x6a;avascript:alert(1)', 'java&colon;script', '&Tab;javascript:x']) {
+    assert.ok(!/<a /.test(renderMarkdown(`[click](${enc})`)), enc);
+  }
+  assert.match(renderMarkdown('[q](https://a.example/?a=1&b=2)'), /href="https:\/\/a\.example\/\?a=1&amp;b=2"/);
+  assert.ok(!/<a /.test(renderMarkdown('[p](gone.md)', { linkFilter: (h) => h !== 'gone.md' })));
   const rel = renderMarkdown('[p](pricing.md)', { rewriteMdLinks: true });
   assert.match(rel, /href="pricing\.html"/);
   assert.match(renderMarkdown('[p](pricing.md#x)', { rewriteMdLinks: true }), /href="pricing\.html#x"/);

@@ -13,7 +13,7 @@ const G_FIN = '22222222-aaaa-bbbb-cccc-000000000002';
 const CREDS = { tenantId: 'tenant-1', clientId: 'client-1-id', clientSecret: 'TOPSECRET-client-secret' };
 const noSleep = async () => {};
 
-function company({ access = { [G_SALES]: ['sales'], [G_FIN]: ['finance'] }, sharepoint = { enabled: true, siteId: 'site-1', driveId: 'drive-1' } } = {}) {
+function company({ access = { [G_SALES]: ['sales'], [G_FIN]: ['finance'] }, sharepoint = { enabled: true, siteId: 'site-1', driveId: 'drive-1', privateSite: true } } = {}) {
   const root = tmp();
   put(root, '.team-brain/config.json', `${JSON.stringify({ ...config(), access, sharepoint }, null, 2)}\n`);
   put(root, 'departments/sales/pricing.md', `${fm()}# Pricing\n\n- 2026-12-09 (Dana Reyes, via MCP): Dry van rate is 2.40 dollars per mile.\n`);
@@ -31,7 +31,7 @@ function company({ access = { [G_SALES]: ['sales'], [G_FIN]: ['finance'] }, shar
 
 test('plan: published notes only, one folder per department plus company, html paths', () => {
   const root = company();
-  const plan = planPublish(root, { access: { [G_SALES]: ['sales'], [G_FIN]: ['finance'] } });
+  const plan = planPublish(root, { access: { [G_SALES]: ['sales'], [G_FIN]: ['finance'] }, privateSite: true });
   assert.deepEqual(plan.files.map((f) => f.path), [
     'team-brain/company/holidays.html',
     'team-brain/finance/billing.html',
@@ -75,7 +75,7 @@ test('plan: file names Graph cannot store are skipped with a warning', () => {
 test('publish: token request, folders, uploads, permissions from the access map', async () => {
   const root = company();
   const access = { [G_SALES]: ['sales'], [G_FIN]: ['finance'] };
-  const plan = planPublish(root, { access });
+  const plan = planPublish(root, { access, privateSite: true });
   const graph = createFakeGraph();
   const logs = [];
   const res = await publishToSharePoint(plan, { driveId: 'drive-1', creds: CREDS, fetch: graph.fetch, sleep: noSleep, log: (l) => logs.push(l) });
@@ -119,7 +119,7 @@ test('publish: token request, folders, uploads, permissions from the access map'
 
 test('publish: a second run changes nothing about permissions and creates no folders', async () => {
   const root = company();
-  const plan = planPublish(root, { access: { [G_SALES]: ['sales'], [G_FIN]: ['finance'] } });
+  const plan = planPublish(root, { access: { [G_SALES]: ['sales'], [G_FIN]: ['finance'] }, privateSite: true });
   const graph = createFakeGraph();
   const o = { driveId: 'drive-1', creds: CREDS, fetch: graph.fetch, sleep: noSleep, log: () => {} };
   await publishToSharePoint(plan, o);
@@ -140,19 +140,112 @@ test('publish: an empty access map leaves permissions alone (no permission calls
   assert.ok(graph.files.size > 0);
 });
 
-test('publish: a department no group can read keeps inherited permissions and is reported', async () => {
+test('plan: with a non-empty access map a department no group maps to is left out with a warning', async () => {
   const root = company();
-  const plan = planPublish(root, { access: { [G_SALES]: ['sales'] } });
+  const plan = planPublish(root, { access: { [G_SALES]: ['sales'] }, privateSite: true });
+  assert.ok(!plan.files.some((f) => f.scope === 'finance'));
+  assert.deepEqual(plan.scopes.map((s) => s.scope), ['company', 'sales']);
+  assert.ok(plan.warnings.some((w) => /finance/.test(w) && /no group/i.test(w)));
   const graph = createFakeGraph();
-  const logs = [];
-  await publishToSharePoint(plan, { driveId: 'drive-1', creds: CREDS, fetch: graph.fetch, sleep: noSleep, log: (l) => logs.push(l) });
-  assert.deepEqual(graph.permissionsOf('team-brain/finance'), []);
-  assert.match(logs.join('\n'), /finance.*no group/i);
+  await publishToSharePoint(plan, { driveId: 'drive-1', creds: CREDS, fetch: graph.fetch, sleep: noSleep, log: () => {} });
+  assert.ok(![...graph.folders.keys()].some((k) => k.includes('finance')));
+  assert.ok(![...graph.files.keys()].some((k) => k.includes('finance')));
 });
 
+test('privateSite: a restricted access map refuses to publish anything unless the admin confirmed a private site', async () => {
+  const root = company();
+  const access = { [G_SALES]: ['sales'], [G_FIN]: ['finance'] };
+  const plan = planPublish(root, { access });
+  assert.equal(plan.files.length, 0);
+  assert.match(plan.blocked, /privateSite/);
+  const graph = createFakeGraph();
+  await assert.rejects(publishToSharePoint(plan, { driveId: 'drive-1', creds: CREDS, fetch: graph.fetch, sleep: noSleep, log: () => {} }), /privateSite/);
+  assert.equal(graph.calls.length, 0);
+  const logs = [];
+  await publishToSharePoint(plan, { dryRun: true, driveId: 'drive-1', log: (l) => logs.push(l) });
+  assert.match(logs.join('\n'), /privateSite/);
+  // company/ follows the same rule; with an empty map nothing is blocked
+  assert.equal(planPublish(root, { access: {} }).blocked, null);
+  assert.ok(planPublish(root, { access, privateSite: true }).files.some((f) => f.scope === 'company'));
+  const off = company({ sharepoint: { enabled: true, siteId: 's', driveId: 'drive-1' } });
+  await assert.rejects(runPublish(off, { env: { SP_TENANT_ID: 'tenant-1', SP_CLIENT_ID: 'client-1-id', SP_CLIENT_SECRET: 'x' }, fetch: graph.fetch, sleep: noSleep, log: () => {} }), /privateSite/);
+});
+
+test('dry run prints the inheritance caveat whenever access is restricted', async () => {
+  const plan = planPublish(company(), { access: { [G_SALES]: ['sales'] }, privateSite: true });
+  const logs = [];
+  await publishToSharePoint(plan, { dryRun: true, driveId: 'drive-1', log: (l) => logs.push(l) });
+  assert.match(logs.join('\n'), /inherit/i);
+});
+
+test('revoking: direct read grants for groups no longer mapped are removed; user, link, inherited and write grants are kept', async () => {
+  const root = company();
+  const G_OLD = '33333333-aaaa-bbbb-cccc-000000000003';
+  const G_INH = '44444444-aaaa-bbbb-cccc-000000000004';
+  const G_ADM = '55555555-aaaa-bbbb-cccc-000000000005';
+  const plan = planPublish(root, { access: { [G_SALES]: ['sales'], [G_FIN]: ['finance'] }, privateSite: true });
+  const graph = createFakeGraph();
+  graph.seedFolder('team-brain/sales', [
+    { id: 'p-old', roles: ['read'], grantedToV2: { group: { id: G_OLD } } },
+    { id: 'p-inh', roles: ['read'], inheritedFrom: { id: 'x' }, grantedToV2: { group: { id: G_INH } } },
+    { id: 'p-adm', roles: ['write'], grantedToV2: { group: { id: G_ADM } } },
+    { id: 'p-user', roles: ['read'], grantedToV2: { user: { id: 'u1' } } },
+    { id: 'p-link', roles: ['read'], link: { type: 'view' } },
+    { id: 'p-fin', roles: ['read'], grantedToV2: { group: { id: G_FIN } } },
+  ]);
+  const logs = [];
+  await publishToSharePoint(plan, { driveId: 'drive-1', creds: CREDS, fetch: graph.fetch, sleep: noSleep, log: (l) => logs.push(l) });
+  const deleted = graph.calls.filter((c) => c.method === 'DELETE').map((c) => c.url.split('/').at(-1));
+  assert.deepEqual(deleted.sort(), ['p-fin', 'p-old']);
+  assert.match(logs.join('\n'), /removed 2/i);
+});
+
+test('stale remote files under team-brain are reported and never deleted, in dry and real runs', async () => {
+  const root = company({ access: {} });
+  const plan = planPublish(root, { access: {} });
+  const graph = createFakeGraph();
+  graph.seedFolder('team-brain/sales');
+  graph.seedFile('team-brain/sales/old-note.html');
+  graph.seedFile('team-brain/sales/pricing.html');
+  const logs = [];
+  await publishToSharePoint(plan, { driveId: 'drive-1', creds: CREDS, fetch: graph.fetch, sleep: noSleep, log: (l) => logs.push(l) });
+  assert.match(logs.join('\n'), /not in the plan.*team-brain\/sales\/old-note\.html/s);
+  assert.ok(!logs.join('\n').includes('sales/pricing.html is not'));
+  assert.ok(graph.files.has('team-brain/sales/old-note.html'));
+  assert.ok(!graph.calls.some((c) => c.method === 'DELETE'));
+
+  const g2 = createFakeGraph();
+  g2.seedFolder('team-brain/sales');
+  g2.seedFile('team-brain/sales/old-note.html');
+  const logs2 = [];
+  const env = { SP_TENANT_ID: 'tenant-1', SP_CLIENT_ID: 'client-1-id', SP_CLIENT_SECRET: 'x' };
+  await runPublish(root, { env, dryRun: true, fetch: g2.fetch, sleep: noSleep, log: (l) => logs2.push(l) });
+  assert.match(logs2.join('\n'), /old-note\.html/);
+  assert.ok(g2.calls.every((c) => c.method === 'GET' || c.url.includes('/oauth2/')), 'a dry run with credentials only reads');
+});
+
+test('the status filter publishes only active notes (a missing status counts as active)', () => {
+  const root = company({ access: {} });
+  put(root, 'departments/sales/nostatus.md', '# No front matter\n');
+  put(root, 'departments/sales/odd.md', `${fm({ status: 'weird' })}# Odd\n`);
+  const names = planPublish(root, { access: {} }).files.map((f) => f.path);
+  assert.ok(names.includes('team-brain/sales/nostatus.html'));
+  assert.ok(!names.includes('team-brain/sales/odd.html'));
+  assert.ok(!names.some((n) => /draft/.test(n)));
+});
+
+test('a department INDEX does not link to notes that are not published', () => {
+  const root = company({ access: {} });
+  put(root, 'departments/sales/INDEX.md', '# Sales\n\n- [pricing.md](pricing.md): Pricing\n- [draft.md](draft.md): Draft\n- [old.md](archive/old.md): Old\n- [web](https://a.example/x.md)\n');
+  const idx = planPublish(root, { access: {} }).files.find((f) => f.path === 'team-brain/sales/INDEX.html').html;
+  assert.match(idx, /href="pricing\.html"/);
+  assert.ok(!/draft\.html|archive/.test(idx));
+  assert.match(idx, /draft\.md/);
+  assert.match(idx, /href="https:\/\/a\.example\/x\.md"/);
+});
 test('dry run lists what would be uploaded and never calls fetch', async () => {
   const root = company();
-  const plan = planPublish(root, { access: { [G_SALES]: ['sales'], [G_FIN]: ['finance'] } });
+  const plan = planPublish(root, { access: { [G_SALES]: ['sales'], [G_FIN]: ['finance'] }, privateSite: true });
   const logs = [];
   const res = await publishToSharePoint(plan, { dryRun: true, driveId: 'drive-1', fetch: async () => { throw new Error('network!'); }, log: (l) => logs.push(l) });
   const text = logs.join('\n');

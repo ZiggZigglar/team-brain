@@ -34,7 +34,9 @@ for (const file of ['sharepoint.yml', 'digest.yml']) {
     assert.ok(!/contents: write|id-token/.test(text));
     assert.match(text, /persist-credentials: false/);
     assert.match(text, /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/);
-    assert.match(text, /fetch-depth: 0/);
+    // The digest reads git history; the SharePoint publish only needs the files.
+    if (file === 'digest.yml') assert.match(text, /fetch-depth: 0/);
+    else assert.ok(!/fetch-depth/.test(text));
     assert.match(text, /^ {2}workflow_dispatch:/m);
     assert.match(text, /cancel-in-progress: false/);
     assert.ok(!/^ {4}env:/m.test(text), 'no job-level env: secrets are step-scoped');

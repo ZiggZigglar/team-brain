@@ -53,3 +53,12 @@ export function cronFor(timezone, year = new Date().getUTCFullYear(), hour = 2, 
   }
   return [...lines].sort((a, b) => Number(a.split(' ')[1]) - Number(b.split(' ')[1]) || Number(a.split(' ')[0]) - Number(b.split(' ')[0]));
 }
+
+/** The UTC instant of a local date (YYYY-MM-DD) and clock time in a timezone. Handles daylight time. */
+export function zonedTime(timezone, date, hour = 0, minute = 0) {
+  const [y, mo, d] = date.split('-').map(Number);
+  const wall = Date.UTC(y, mo - 1, d, hour, minute);
+  let guess = wall - utcOffsetMinutes(timezone, new Date(wall)) * 60000;
+  guess = wall - utcOffsetMinutes(timezone, new Date(guess)) * 60000;
+  return new Date(guess);
+}

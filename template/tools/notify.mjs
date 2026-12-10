@@ -15,29 +15,17 @@ import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fillCard, postCard } from './lib/cards.mjs';
-import { SAFE_ID } from './lib/proposals.mjs';
+import { refusedEntries } from './lib/refused.mjs';
 import { viewIssue } from './lib/approvals.mjs';
 import { issueTitle } from './lib/issue-body.mjs';
 import { loadSettings, resolveToday, parseArgs } from './lib/settings.mjs';
 import { isIsoDate } from './lib/dates.mjs';
 import { CONFIG_PATH } from './lib/config.mjs';
 
-const RULE = /^[a-z0-9][a-z0-9-]{0,40}$/;
 const issueNumber = (url) => /^https:\/\/[^\s?#]+\/issues\/(\d+)$/.exec(String(url ?? ''))?.[1] ?? null;
 
 function adminName(root) {
   try { return JSON.parse(readFileSync(join(root, CONFIG_PATH), 'utf8'))?.admin?.name || 'the admin'; } catch { return 'the admin'; }
-}
-
-function refusedEntries(record) {
-  const all = [...(Array.isArray(record.quarantined) ? record.quarantined : []), ...(Array.isArray(record.refused) ? record.refused : [])];
-  const items = [];
-  for (const e of all) {
-    if (typeof e?.id !== 'string' || !SAFE_ID.test(e.id)) continue;
-    const rules = (Array.isArray(e.rules) ? e.rules : []).filter((r) => typeof r === 'string' && RULE.test(r));
-    items.push({ id: e.id, rules: rules.length ? rules : ['unknown'] });
-  }
-  return { total: all.length, items };
 }
 
 function mergedByDepartment(record) {

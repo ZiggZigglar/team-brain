@@ -25,16 +25,16 @@ import { parseLine, isStale } from './lib/lines.mjs';
 import { addDays, isIsoDate } from './lib/dates.mjs';
 import { loadSettings, resolveToday, parseArgs } from './lib/settings.mjs';
 import { CONFIG_PATH } from './lib/config.mjs';
-import { listIssues } from './lib/approvals.mjs';
-import { SAFE_ID } from './lib/proposals.mjs';
+import { listIssues, TIMED_OUT_LABEL } from './lib/approvals.mjs';
+import { refusedEntries } from './lib/refused.mjs';
 import { fillCard, postCard } from './lib/cards.mjs';
-import { isLocalTime } from './lib/schedule.mjs';
+import { isLocalTime, zonedTime } from './lib/schedule.mjs';
 import { setOutput } from './lib/output.mjs';
 
 const DAY = 86400000;
-const RULE = /^[a-z0-9][a-z0-9-]{0,40}$/;
 const NOT_NOTES = /(^|\/)(INDEX|RULES|README)\.md$|\/log\//;
 const WINDOW_DAYS = 7;
+const DIGEST_HOUR = 8;
 
 function companyName(root) {
   try {
@@ -43,8 +43,8 @@ function companyName(root) {
   } catch { return 'The company'; }
 }
 
-function weekChanges(root, from, scopes, env) {
-  const before = git(root, ['rev-list', '-1', `--before=${from}T00:00:00Z`, 'HEAD'], env);
+function weekChanges(root, since, scopes, env) {
+  const before = git(root, ['rev-list', '-1', `--before=${since.toISOString()}`, 'HEAD'], env);
   // No commit before the window (a young repo): compare with the empty tree, so everything counts.
   const left = before || run('git', ['mktree'], { cwd: root, env, input: '' });
   const out = {};
@@ -63,7 +63,7 @@ const deptOf = (issue) => issue.labels.find((l) => l.startsWith('dept:'))?.slice
 
 function approvals(root, env, now, flagDays) {
   const pending = listIssues(root, env, { state: 'open', label: 'pending-approval' });
-  const timedOut = listIssues(root, env, { state: 'open', label: 'timed-out' });
+  const timedOut = listIssues(root, env, { state: 'open', label: TIMED_OUT_LABEL });
   const age = (i) => now.getTime() - new Date(i.createdAt).getTime();
   const row = (i) => ({ number: i.number, department: deptOf(i), days: Math.floor(age(i) / DAY) });
   return {
@@ -95,15 +95,13 @@ function refusedItems(root, from, today) {
   if (!existsSync(dir)) return { count, items };
   for (const f of readdirSync(dir).filter((n) => /^\d{4}-\d{2}-\d{2}\.json$/.test(n)).sort()) {
     const night = f.slice(0, 10);
-    if (!isIsoDate(night) || night < from || night > today) continue;
+    // `from` is the night of the previous digest day: its 2 AM run came before that digest, so it was reported then.
+    if (!isIsoDate(night) || night <= from || night > today) continue;
     let rec;
     try { rec = JSON.parse(readFileSync(join(dir, f), 'utf8')); } catch { continue; }
-    for (const e of [...(Array.isArray(rec?.refused) ? rec.refused : []), ...(Array.isArray(rec?.quarantined) ? rec.quarantined : [])]) {
-      count++;
-      if (typeof e?.id !== 'string' || !SAFE_ID.test(e.id)) continue;
-      const rules = (Array.isArray(e.rules) ? e.rules : []).filter((r) => typeof r === 'string' && RULE.test(r));
-      items.push({ night, id: e.id, rules: rules.length ? rules : ['unknown'] });
-    }
+    const r = refusedEntries(rec);
+    count += r.total;
+    for (const i of r.items) items.push({ night, ...i });
   }
   return { count, items };
 }
@@ -114,7 +112,9 @@ export function buildDigest(root, { env, now = new Date(), today } = {}) {
   today ??= resolveToday(undefined, settings.timezone, now);
   const from = addDays(today, -WINDOW_DAYS);
   const depts = [...new Set([...listDepartments(root), ...settings.departments.map((d) => d?.name).filter((n) => typeof n === 'string')])].sort();
-  const changes = weekChanges(root, from, [...depts, 'company'], env);
+  // The previous digest ran at 8 AM company time on `from`; changes after that moment are new.
+  const since = zonedTime(settings.timezone, from, DIGEST_HOUR, 0);
+  const changes = weekChanges(root, since, [...depts, 'company'], env);
   return {
     company: companyName(root), today, from,
     changes,

@@ -38,7 +38,7 @@ function emphasis(s) {
     .replace(/(?<![_\w])_(?=[^\s_])(.+?)(?<=[^\s_])_(?![_\w])/g, '<em>$1</em>');
 }
 
-function inline(raw, { rewriteMdLinks }) {
+function inline(raw, { rewriteMdLinks, linkFilter }) {
   const stash = [];
   const keep = (html) => `${NUL}${stash.push(html) - 1}${NUL}`;
   let s = String(raw).replaceAll(NUL, '');
@@ -46,8 +46,12 @@ function inline(raw, { rewriteMdLinks }) {
   s = escapeHtml(s);
   // Links work on escaped text, so their address and label can never carry markup.
   s = s.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, (whole, text, url) => {
-    let href = safeHref(url);
+    // Decide on the address as the browser will read it: entity-encoded schemes are refused.
+    const decoded = url.replaceAll('&amp;', '&');
+    if (/&#|&[A-Za-z0-9]+;/.test(decoded)) return whole;
+    let href = safeHref(decoded) === null ? null : url;
     if (href === null) return whole;
+    if (linkFilter && !linkFilter(decoded)) return emphasis(text);
     if (rewriteMdLinks && !/^https?:/i.test(href)) href = href.replace(/\.md(?=$|[?#])/i, '.html');
     const external = /^https?:/i.test(href);
     return keep(`<a href="${href}"${external ? ' rel="noopener noreferrer"' : ''}>${emphasis(text)}</a>`);
@@ -70,7 +74,7 @@ const startsBlock = (l) => FENCE.test(l) || HEADING.test(l) || BULLET.test(l) ||
 
 /** Render markdown (no front matter handling) to an HTML fragment. */
 export function renderMarkdown(markdown, opts = {}) {
-  const o = { rewriteMdLinks: opts.rewriteMdLinks === true };
+  const o = { rewriteMdLinks: opts.rewriteMdLinks === true, linkFilter: typeof opts.linkFilter === 'function' ? opts.linkFilter : null };
   const lines = String(markdown).split(/\r\n|\r|\n/);
   const out = [];
   let i = 0;
@@ -126,7 +130,7 @@ const STYLE = 'body{font:16px/1.55 system-ui,sans-serif;max-width:46rem;margin:2
  * A full HTML page for a note. Front matter becomes a small header (all values escaped).
  * The page carries a Content-Security-Policy that forbids scripts and remote assets.
  */
-export function renderPage(source, { title, rewriteMdLinks = false } = {}) {
+export function renderPage(source, { title, rewriteMdLinks = false, linkFilter } = {}) {
   const note = parseNote(String(source));
   const heading = title ?? firstHeading(note.body) ?? '';
   const meta = Object.entries(note.meta);
@@ -143,7 +147,7 @@ export function renderPage(source, { title, rewriteMdLinks = false } = {}) {
 <style>${STYLE}</style>
 </head>
 <body>
-${header}${renderMarkdown(note.body, { rewriteMdLinks })}
+${header}${renderMarkdown(note.body, { rewriteMdLinks, linkFilter })}
 </body>
 </html>
 `;

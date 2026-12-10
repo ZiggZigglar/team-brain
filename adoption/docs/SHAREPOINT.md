@@ -9,18 +9,18 @@ Turn it on with `sharepoint.enabled: true` in `.team-brain/config.json`. The wor
 editor) and can also be started by hand from the Actions tab.
 
 ```json
-"sharepoint": { "enabled": true, "siteId": "<site id>", "driveId": "<document library drive id>" }
+"sharepoint": { "enabled": true, "siteId": "<site id>", "driveId": "<document library drive id>", "privateSite": true }
 ```
 
 The tool uses `driveId`. `siteId` is kept in the config for the admin's records and for the
-one-time grant below.
+one-time grant below. `privateSite` is explained under "Who can read it".
 
 ## What gets published
 
-- Notes on the default branch with status `active` (a note with no status counts as active).
-  Drafts, archived notes, `archive/`, `log/`, `RULES.md` and `README.md` are not published.
+- Notes on the default branch whose status is `active` (a note with no status counts as active; any
+  other status is not published). Drafts, archived notes, `archive/`, `log/`, `RULES.md` and `README.md` are not published.
   Each department's `INDEX.md` is published as `INDEX.html`; links between pages point at the
-  `.html` files.
+  `.html` files, and the index shows links to unpublished notes as plain text.
 - Layout: `team-brain/company/...` and `team-brain/<department>/...` (sub-folders are kept).
 - Each page is escaped HTML with a small header built from the note's front matter, no scripts and
   no remote assets (the page carries a Content-Security-Policy that forbids both). Only `http(s)`
@@ -39,19 +39,31 @@ one-time grant below.
 
 - Each group gets **read** on the folders of its departments and on `team-brain/company/` (company
   notes are readable by everyone who can read anything, the same rule the MCP server uses).
+- A department that **no group maps to is not published at all** (the MCP server treats it as
+  readable by nobody), and the log says so.
 - The grant is `POST /drives/{driveId}/items/{itemId}/invite` with the group's object id,
   role `read`, `sendInvitation: false` (no email). It is set on the folder before any file goes
   in, and only when the group does not already have access (so a second run makes no grants).
+- **Revoking:** when a group is taken out of `access` (or out of a department), the next run
+  removes that group's direct, read-only grant on the folder. Only group grants are ever removed:
+  never user grants, sharing links, inherited permissions, or grants with a role above read.
+  `--dry-run` with the three SP_ variables set only reads from SharePoint and lists these removals.
 - An **empty `access` map** means no permission calls at all: the folders simply inherit whatever
-  the site gives them.
-- The tool only ever adds read grants. It never removes a permission.
+  the site gives them, and `privateSite` is not needed.
 
-Important: the invite call keeps inherited permissions (Graph's default,
-`retainInheritedPermissions: true`). The folder is therefore also readable by anyone who can
-already read the library. To make the access map the real limit, **put the documents on a
-dedicated SharePoint site that is private** (owners only, no "everyone" or large member groups).
-The tool deliberately does not pass `retainInheritedPermissions: false`, because removing every
-inherited permission could also remove the app's own access and stop the next upload (verify).
+**`privateSite` (required when `access` is not empty).** The invite call keeps inherited
+permissions (Graph's default, `retainInheritedPermissions: true`), so a folder is also readable
+by anyone who can already read the library. The tool therefore refuses to publish anything
+(department folders and `company/`) while `access` is non-empty unless `sharepoint.privateSite`
+is `true`. Setting it is the admin's statement that the document library lives on a dedicated
+SharePoint site that is private to the app and the mapped groups (owners only, no "everyone" or
+broad member groups). The tool deliberately does not pass `retainInheritedPermissions: false`,
+because removing every inherited permission could also remove the app's own access and stop the
+next upload (verify). A dry run prints this caveat whenever access is restricted.
+
+**Old copies.** After every run (and in a dry run with credentials) the tool lists files under
+`team-brain/` that are not in the plan (archived or deleted notes, departments that are no longer
+published) as a warning. It never deletes them.
 
 ## One-time setup by a tenant admin
 
@@ -77,7 +89,7 @@ inherited permission could also remove the app's own access and stop the next up
 
    Role `write` is enough to create folders and upload files, but managing permissions on a
    folder needs `owner` or `fullcontrol` on the site. Use `write` if `access` is empty, `owner`
-   when you use the access map. Remove the app's access at any time with
+   when you use the access map (and set `privateSite` as described above). Remove the app's access at any time with
    `DELETE /sites/{siteId}/permissions/{id}`.
 6. **Create a client secret** for the app (Certificates & secrets) and copy its **value** once.
 7. **Set three GitHub secrets** in the company repo (setup does this if you give it the values):

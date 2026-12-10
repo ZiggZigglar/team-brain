@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cronFor, isLocalTime, localWeekday } from '../template/tools/lib/schedule.mjs';
+import { cronFor, isLocalTime, localWeekday, zonedTime } from '../template/tools/lib/schedule.mjs';
 
 test('localWeekday: 0 is Sunday, 1 is Monday', () => {
   assert.equal(localWeekday('UTC', new Date('2026-12-07T10:00:00Z')), 1);
@@ -28,4 +28,11 @@ test('cronFor with a weekday: Monday 8 AM local as UTC cron lines', () => {
 
 test('cronFor without a weekday is unchanged', () => {
   assert.deepEqual(cronFor('America/Chicago', 2026), ['5 7 * * *', '5 8 * * *']);
+});
+
+test('zonedTime: a local date and clock time as the UTC instant, daylight time included', () => {
+  assert.equal(zonedTime('America/Chicago', '2026-12-07', 8, 0).toISOString(), '2026-12-07T14:00:00.000Z');
+  assert.equal(zonedTime('America/Chicago', '2026-07-06', 8, 0).toISOString(), '2026-07-06T13:00:00.000Z');
+  assert.equal(zonedTime('UTC', '2026-12-07', 8, 0).toISOString(), '2026-12-07T08:00:00.000Z');
+  assert.equal(zonedTime('Asia/Kolkata', '2026-12-07', 8, 0).toISOString(), '2026-12-07T02:30:00.000Z');
 });

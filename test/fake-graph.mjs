@@ -28,6 +28,22 @@ export function createFakeGraph({ drive = 'drive-1', tenant = 'tenant-1', failur
     const rest = u.slice(`${GRAPH}/drives/${drive}/`.length);
 
     let m;
+    if (method === 'GET' && (m = /^root:\/(.+):\/children$/.exec(rest))) {
+      call.kind = 'children';
+      const path = decodeURIComponent(m[1]);
+      if (!folders.has(path)) return json(404, { error: { code: 'itemNotFound', message: 'x' } });
+      const kids = [];
+      for (const k of folders.keys()) if (k.split('/').slice(0, -1).join('/') === path) kids.push({ name: k.split('/').at(-1), folder: {} });
+      for (const k of files.keys()) if (k.split('/').slice(0, -1).join('/') === path) kids.push({ name: k.split('/').at(-1), file: {} });
+      return json(200, { value: kids });
+    }
+    if (method === 'DELETE' && (m = /^items\/([^/]+)\/permissions\/([^/]+)$/.exec(rest))) {
+      call.kind = 'permission-delete';
+      const f = byId(m[1]);
+      if (!f) return json(404, { error: { code: 'itemNotFound', message: 'x' } });
+      f.permissions = f.permissions.filter((p) => p.id !== m[2]);
+      return new Response(null, { status: 204 });
+    }
     if (method === 'GET' && (m = /^root:\/(.+)$/.exec(rest))) {
       call.kind = 'folder-get';
       const path = decodeURIComponent(m[1]);
@@ -70,10 +86,19 @@ export function createFakeGraph({ drive = 'drive-1', tenant = 'tenant-1', failur
     return json(400, { error: { code: 'badRequest', message: `unhandled ${method} ${rest}` } });
   };
 
+  const seedFolder = (path, permissions = []) => {
+    const parts = path.split('/');
+    for (let i = 1; i <= parts.length; i++) {
+      const sub = parts.slice(0, i).join('/');
+      if (!folders.has(sub)) folders.set(sub, { id: `item-${nextId++}`, permissions: [] });
+    }
+    folders.get(path).permissions.push(...permissions);
+  };
+  const seedFile = (path) => files.set(path, { body: 'old', contentType: 'text/html', id: `item-${nextId++}` });
   return {
-    fetch, calls, folders, files,
+    fetch, calls, folders, files, seedFolder, seedFile,
     kinds: () => calls.map((c) => c.kind),
-    permissionsOf: (path) => (folders.get(path)?.permissions ?? []).map((p) => ({ group: p.grantedToV2.group.id, roles: p.roles })),
+    permissionsOf: (path) => (folders.get(path)?.permissions ?? []).filter((p) => p.grantedToV2?.group).map((p) => ({ group: p.grantedToV2.group.id, roles: p.roles })),
     bodies: (re) => calls.filter((c) => re.test(c.url)).map((c) => (c.body ? JSON.parse(c.body) : null)),
   };
 }
