@@ -119,3 +119,8 @@ test('editor docs exist with the key rules', () => {
   const ignore = readFileSync(join(T, '.gitignore'), 'utf8');
   for (const k of ['.inbox/', '.editor/proposals.json', '.editor/work/']) assert.ok(ignore.includes(k), k);
 });
+
+test('inbox push retry does not pull again after the last failed push', () => {
+  const inbox = steps(yml()).find((x) => x.body.includes('working-directory: .inbox')).body;
+  assert.match(inbox, /\[ "\$attempt" = 3 \] && break\n\s+echo[^\n]*\n\s+git pull --rebase/);
+});

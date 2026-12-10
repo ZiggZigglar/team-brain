@@ -202,12 +202,19 @@ export function stepFinish(o, applied = readJson(workFile(o, 'apply.json'), { st
   return record;
 }
 
+function discardNoteEdits(o) {
+  git(o.root, ['reset', '-q', '--hard', 'HEAD'], o.env);
+  git(o.root, ['clean', '-q', '-fd', '--', 'departments', 'company'], o.env);
+}
+
 /**
  * verify-workspace + apply + finish. `o.editorOutcome` is the Claude step's outcome; anything
  * but 'success' (when given) means nothing from tonight's proposals is applied or consumed.
  */
 export function stepPost(o) {
   if (o.editorOutcome !== undefined && o.editorOutcome !== 'success') {
+    // Whatever a failed editor run left in the notes is discarded before anything is committed.
+    discardNoteEdits(o);
     const applied = { status: 'editor-failed', alerts: [{ kind: 'editor-failed', id: 'night', rules: ['editor-step-failed'] }] };
     writeJson(workFile(o, 'apply.json'), applied);
     return stepFinish(o, applied);
@@ -215,7 +222,7 @@ export function stepPost(o) {
   const v = stepVerifyWorkspace(o);
   let applied;
   if (!v.ok) {
-    git(o.root, ['reset', '-q', '--hard', 'HEAD'], o.env);
+    discardNoteEdits(o);
     git(o.root, ['clean', '-q', '-fd'], o.env);
     applied = { status: 'workspace-changed', alerts: [{ kind: 'workspace-changed', id: 'night', rules: ['files-outside-proposals'] }] };
     writeJson(workFile(o, 'apply.json'), applied);

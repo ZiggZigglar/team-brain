@@ -158,6 +158,7 @@ jobs:
           branch="$(git rev-parse --abbrev-ref HEAD)"
           for attempt in 1 2 3; do
             git push -q origin "HEAD:$branch" && exit 0
+            [ "$attempt" = 3 ] && break
             echo "Inbox push failed (attempt $attempt); new items arrived. Rebasing and retrying."
             git pull --rebase -q origin "$branch"
           done

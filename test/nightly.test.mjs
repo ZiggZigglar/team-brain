@@ -227,3 +227,17 @@ test('post: a broken proposals file is recorded as invalid-file, clean items sta
   writeProposals(fx, { ...PROPOSALS, night: '2026-12-01' });
   assert.equal(stepPost(fx.opts).status, 'invalid-file');
 });
+
+test('post: editor-failed discards stray edits before committing anything', () => {
+  const fx = fixture();
+  stepPrescan(fx.opts);
+  const before = get(fx.root, 'departments/sales/pricing.md');
+  put(fx.root, 'departments/sales/pricing.md', 'edited by the model\n');
+  put(fx.root, 'company/new-note.md', 'planted\n');
+  const rec = stepPost({ ...fx.opts, editorOutcome: 'failure' });
+  assert.equal(rec.status, 'editor-failed');
+  assert.equal(get(fx.root, 'departments/sales/pricing.md'), before);
+  assert.equal(existsSync(join(fx.root, 'company/new-note.md')), false);
+  assert.ok(!g(fx.root, 'show', 'HEAD:departments/sales/pricing.md').includes('edited by the model'));
+  assert.equal(g(fx.root, 'status', '--porcelain'), '');
+});

@@ -68,11 +68,22 @@ export function contentWords(text) {
   return words.filter((w) => w.length >= 3 && !STOPWORDS.has(w));
 }
 
-/** True when at least half of the line's content words appear in the source text. */
+/** Number-like tokens with commas, dollar and percent signs dropped: $1,200 -> 1200, 30% -> 30. */
+export function numbersIn(text) {
+  return (String(text).match(/\d[\d,]*(?:\.\d+)?/g) ?? []).map((n) => n.replaceAll(',', ''));
+}
+
+/**
+ * True when at least half of the line's unique content words appear in the source text and
+ * every number in the line appears in the source text too (so figures cannot be padded in
+ * or silently changed).
+ */
 export function wordsCovered(lineText, sourceText) {
-  const words = contentWords(lineText);
+  const words = [...new Set(contentWords(lineText))];
   if (words.length === 0) return false;
   const have = new Set(contentWords(sourceText));
+  const nums = new Set(numbersIn(sourceText));
+  if (!numbersIn(lineText).every((n) => nums.has(n))) return false;
   return words.filter((w) => have.has(w)).length * 2 >= words.length;
 }
 
@@ -152,7 +163,9 @@ function checkEntry(raw, ctx) {
       }
     } else {
       if (target && !lines.includes(p.target)) errors.push('target line is not in the note');
-      if (p.type === 'add' && line && lines.some((l) => parseLine(l)?.text === line.text)) errors.push('the same fact text is already in the note');
+      if (p.type === 'add' && line && lines.some((l) => { const q = parseLine(l); return q?.kind === 'fact' && q.text === line.text; })) {
+        errors.push('the same fact text is already in the note');
+      }
     }
   }
 
@@ -210,10 +223,16 @@ export function validateProposals(doc, { night, repoRoot, settings = {}, items }
       else seenTargets.add(key);
     }
     if (typeof raw?.id === 'string') seenIds.add(raw.id);
-    if (errors.length) { out.invalid.push({ id, errors }); return; }
 
-    const rules = secretRules(p);
-    if (rules.length) { out.refused.push({ id, rules }); account(p); return; }
+    // A secret wins over every other problem: the entry is refused (rule names only) and its
+    // source items are consumed so the secret leaves the inbox.
+    const rules = isObj(raw) ? secretRules(raw) : [];
+    if (rules.length) {
+      out.refused.push({ id, rules });
+      if (Array.isArray(raw.sources)) account({ sources: raw.sources.filter((x) => typeof x === 'string' && SAFE_ID.test(x)) });
+      return;
+    }
+    if (errors.length) { out.invalid.push({ id, errors }); return; }
 
     let entry = p;
     if (p.type === 'supersede') {

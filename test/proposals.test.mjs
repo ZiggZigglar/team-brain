@@ -226,3 +226,28 @@ test('accounted lists the sources of valid and refused entries only', () => {
   ]);
   assert.deepEqual(r.accounted.sort(), ['dana1', 'dana2', 'old1']);
 });
+
+test('content check counts unique words; every number in the line must be in the sources', () => {
+  const L = (t) => `- 2026-12-09 (Dana Reyes, via MCP): ${t}`;
+  const r = run([
+    base({ id: 'u1', line: L('Fuel surcharge is 12 percent per mile, mile, mile.'), sources: ['dana1'] }),
+    base({ id: 'u2', line: L('Dry van rate 2.40 dollars per mile; fuel surcharge is 12 percent.'), sources: ['dana1'] }),
+    base({ id: 'u3', line: L('Dry van rate is 2.45 dollars per mile.'), sources: ['dana1'] }),
+    base({ id: 'u4', line: L('Dry van rate is now 2.40 dollars per mile.'), sources: ['dana1'] }),
+  ]);
+  assert.deepEqual(r.invalid.map((x) => x.id), ['u1', 'u2', 'u3']);
+  assert.deepEqual(r.valid.map((p) => p.id), ['u4']);
+});
+
+test('numbers are compared without commas, dollar and percent signs', async () => {
+  const { wordsCovered } = await import('../template/tools/lib/proposals.mjs');
+  assert.equal(wordsCovered('Liftgate fee is 1200 dollars, surcharge 30 percent.', 'Liftgate fee is $1,200 and the surcharge is 30%.'), true);
+  assert.equal(wordsCovered('Liftgate fee is 1300 dollars.', 'Liftgate fee is $1,200.'), false);
+});
+
+test('only live facts block an add: struck lines with the same text do not', () => {
+  const root = repo();
+  put(root, 'departments/sales/pricing.md', `${fm()}# Pricing\n\n- ~~2026-10-01 (Marco Diaz, via MCP): Dry van rate is 2.40 dollars per mile.~~ (superseded 2026-11-01 by editor: changed)\n${HUMAN}\n`);
+  const r = validateProposals({ night: NIGHT, proposals: [base()] }, { repoRoot: root, settings, items, night: NIGHT });
+  assert.deepEqual(r.invalid, []);
+});
