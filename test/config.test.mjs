@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync, mkdirSync } from 'node:fs';
+import { tmp } from './helpers.mjs';
 import { join } from 'node:path';
 import {
   applyDefaults, validateConfig, loadConfig, DEFAULT_THRESHOLDS, AUTH_MODES,
@@ -86,7 +86,7 @@ test('non-object config is an error', () => {
 });
 
 test('loadConfig reads defaults from .team-brain/config.json', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'tb-'));
+  const dir = tmp();
   mkdirSync(join(dir, '.team-brain'));
   writeFileSync(join(dir, '.team-brain', 'config.json'), JSON.stringify(minimal));
   const c = loadConfig(dir);
@@ -95,7 +95,7 @@ test('loadConfig reads defaults from .team-brain/config.json', () => {
 });
 
 test('loadConfig throws one error listing every problem', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'tb-'));
+  const dir = tmp();
   mkdirSync(join(dir, '.team-brain'));
   writeFileSync(join(dir, '.team-brain', 'config.json'), JSON.stringify({ auth: 'nope' }));
   assert.throws(() => loadConfig(dir), (e) => {
@@ -107,7 +107,7 @@ test('loadConfig throws one error listing every problem', () => {
 });
 
 test('loadConfig reports missing and unparseable files', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'tb-'));
+  const dir = tmp();
   assert.throws(() => loadConfig(dir), /config\.json/);
   mkdirSync(join(dir, '.team-brain'));
   writeFileSync(join(dir, '.team-brain', 'config.json'), '{ not json');
@@ -173,7 +173,7 @@ test('extra keys are allowed only when the caller lists them', () => {
 
 test('the answers file accepts setup-only fields and rejects typos', async () => {
   const { writeAnswers } = await import('../lib/config.mjs');
-  const dir = mkdtempSync(join(tmpdir(), 'tb-ans-'));
+  const dir = tmp();
   const ok = { ...minimal, org: 'acme', mainRepo: 'brain', inboxRepo: 'inbox', workdir: './b', inboxWorkdir: './i', authSettings: {}, teamsWebhook: false };
   writeAnswers(join(dir, 'a.json'), ok);
   assert.throws(() => writeAnswers(join(dir, 'b.json'), { ...ok, mainRepos: 'x' }), /unknown field mainRepos/);

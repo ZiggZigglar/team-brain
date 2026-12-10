@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync, readFileSync } from 'node:fs';
+import { tmp } from './helpers.mjs';
 import { join } from 'node:path';
 import { readAnswers, writeAnswers, ANSWERS_FILE } from '../lib/config.mjs';
 import { validateConfig, loadConfig } from '../lib/config.mjs';
@@ -22,7 +22,7 @@ test('re-exports validator and loader', () => {
 });
 
 test('answers round trip', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'tb-'));
+  const dir = tmp();
   const file = join(dir, ANSWERS_FILE);
   const r = writeAnswers(file, answers);
   assert.equal(r.changed, true);
@@ -38,29 +38,29 @@ test('answers round trip', () => {
 });
 
 test('readAnswers returns null when missing', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'tb-'));
+  const dir = tmp();
   assert.equal(readAnswers(join(dir, 'none.json')), null);
 });
 
 test('writeAnswers refuses invalid answers', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'tb-'));
+  const dir = tmp();
   assert.throws(() => writeAnswers(join(dir, 'a.json'), { auth: 'x' }), /company/);
 });
 
 test('setup-only fields must be strings', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'tb-'));
+  const dir = tmp();
   assert.throws(() => writeAnswers(join(dir, 'a.json'), { ...answers, mainRepo: 5 }), /mainRepo/);
 });
 
 test('readAnswers throws on bad JSON', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'tb-'));
+  const dir = tmp();
   const file = join(dir, 'a.json');
   writeFileSync(file, '{oops');
   assert.throws(() => readAnswers(file), /not valid JSON/);
 });
 
 test('written file is pretty JSON with trailing newline', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'tb-'));
+  const dir = tmp();
   const file = join(dir, 'a.json');
   writeAnswers(file, answers);
   const text = readFileSync(file, 'utf8');

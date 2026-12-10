@@ -24,3 +24,11 @@ test('starter note passes lint and its example fact parses', () => {
   const fact = text.split('\n').find((l) => l.startsWith('- 2'));
   assert.ok(parseLine(fact));
 });
+
+test('tests make temp folders only through helpers.tmp(), which removes them on exit', async () => {
+  const { readdirSync, readFileSync: read } = await import('node:fs');
+  const dir = new URL('.', import.meta.url);
+  for (const f of readdirSync(dir).filter((n) => n.endsWith('.mjs') && n !== 'helpers.mjs' && n !== 'template.test.mjs')) {
+    assert.ok(!/mkdtemp/.test(read(new URL(f, dir), 'utf8')), f);
+  }
+});
