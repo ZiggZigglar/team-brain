@@ -68,11 +68,14 @@ function mask(value) {
 const digitsOf = (s) => s.replace(/\D/g, '');
 /** Looks like a real token, not a word: has a letter and a digit and some variety. */
 const tokenLike = (v) => /[A-Za-z]/.test(v) && /\d/.test(v) && new Set(v).size >= 8;
+// Exact lowercased words (trailing punctuation trimmed, digits kept) that mean prose, not a value.
 const PASSWORD_FILLER = new Set([
   'required', 'needed', 'expired', 'reset', 'managed', 'stored', 'set', 'changed', 'the', 'a', 'an',
   'not', 'now', 'policy', 'protected', 'shared', 'rotated', 'enabled', 'disabled', 'too', 'also',
-  'always', 'never', 'must', 'should', 'sent', 'emailed',
+  'always', 'never', 'must', 'should', 'sent', 'emailed', 'on', 'in', 'at', 'with', 'kept', 'written',
+  'for', 'to', 'by', 'from', 'of', 'only', 'valid', 'invalid',
 ]);
+const isFiller = (v) => PASSWORD_FILLER.has(v.toLowerCase().replace(/[^a-z0-9]+$/, ''));
 
 /**
  * Each detector returns matches as { index, length, value, accept? } where `value` is the
@@ -86,8 +89,10 @@ function matches(text, re, pick) {
   let m;
   while ((m = re.exec(text)) !== null) {
     if (m[0] === '') { re.lastIndex++; continue; }
-    const value = pick(m);
-    if (value !== null && value !== undefined) out.push({ index: m.index, length: m[0].length, value });
+    const r = pick(m);
+    if (r === null || r === undefined) continue;
+    if (typeof r === 'string') out.push({ index: m.index, length: m[0].length, value: r });
+    else out.push({ index: m.index, length: r.length, value: r.value });
   }
   return out;
 }
@@ -101,30 +106,55 @@ const DETECTORS = {
     ...matches(t, /\bgh[pousr]_[A-Za-z0-9]{36,}/g, whole),
     ...matches(t, /\bgithub_pat_[A-Za-z0-9_]{20,}/g, whole),
     ...matches(t, /\bxox[abprs]-[A-Za-z0-9-]{10,}/g, whole),
+    ...matches(t, /\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}/g, whole),
+    ...matches(t, /\bAIza[0-9A-Za-z_-]{35}/g, whole),
     ...matches(t, /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, whole),
     ...matches(t, /\beyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}/g, whole),
     ...matches(t, /\bBearer\s+([A-Za-z0-9._~+/-]{20,}=*)/gi, (m) => (tokenLike(m[1]) ? m[1] : null)),
-    ...matches(t, /\b[\w-]*(?:key|token|secret)\s*[:=]\s*["']?([A-Za-z0-9_\-+/=]{20,})/gi, (m) => (tokenLike(m[1]) ? m[1] : null)),
+    ...matches(t, /(?<![\w-])[\w-]*(?:key|token|secret)["']?\s{0,4}(?:[:=]|\bis\b)\s{0,4}["']?([A-Za-z0-9_\-+/=]{20,})/gi, (m) => (tokenLike(m[1]) ? m[1] : null)),
   ],
 
-  password: (t) => matches(
-    t,
-    /\b(?:password|passwd|passcode|passphrase|pwd)\b\s*(?:[:=]|\bis\b)\s*["']?([^\s"']+)/gi,
-    (m) => (PASSWORD_FILLER.has(m[1].toLowerCase().replace(/[^a-z]/g, '')) ? null : m[1]),
-  ),
+  password: (t) => [
+    // keyword, optional closing quote, then : or = (covers JSON and plain assignments)
+    ...matches(
+      t,
+      /\b(?:password|passwd|passcode|passphrase|pwd)\b["']?\s{0,4}[:=]\s{0,4}["']?([^\s"',}]+)/gi,
+      (m) => (isFiller(m[1]) ? null : m[1]),
+    ),
+    // "the password for the dock wifi is X": up to 4 words, then "is". With words in between
+    // the value must not be a plain word (policy is strict), so it needs a digit or symbol.
+    ...matches(
+      t,
+      /\b(?:password|passwd|passcode|passphrase|pwd)\b((?:\s+[\w'-]{1,20}){0,4}?)\s+is\s+["']?([^\s"',}]+)/gi,
+      (m) => {
+        if (isFiller(m[2])) return null;
+        if (m[1].trim() !== '' && /^[A-Za-z]+[.,;!?]?$/.test(m[2])) return null;
+        return m[2];
+      },
+    ),
+    ...matches(t, /\b(?:pass|pw)\b["']?\s{0,4}[:=]\s{0,4}["']?([^\s"',}]+)/gi, (m) => (isFiller(m[1]) ? null : m[1])),
+    ...matches(t, /\bpw\s+(?=[A-Za-z0-9]{6,}\b)([A-Za-z0-9]+)/gi, (m) => (/[A-Za-z]/.test(m[1]) && /\d/.test(m[1]) ? m[1] : null)),
+  ],
 
   'card-number': (t) => matches(
     t,
-    /(?<!\d)(?:\d{13,19}|\d{4}(?:[ -]\d{4}){2,3}(?:[ -]\d{1,3})?|\d{4}[ -]\d{6}[ -]\d{5})(?!\d)/g,
+    /(?<![\d+])(?:\d{13,19}|\d{4}(?:[ -]\d{4}){2,3}(?:[ -]\d{1,3})?|\d{4}[ -]\d{6}[ -]\d{5})(?!\d)/g,
     (m) => {
-      const d = digitsOf(m[0]);
-      return d.length >= 13 && d.length <= 19 && luhnValid(d) ? m[0] : null;
+      const ok = (d) => d.length >= 13 && d.length <= 19 && /^[2-6]/.test(d) && luhnValid(d);
+      if (ok(digitsOf(m[0]))) return m[0];
+      // A trailing expiry or CVV group can follow the number: try shorter group-aligned prefixes.
+      const groups = m[0].split(/([ -])/); // digits and separators alternate
+      for (let k = groups.length - 2; k >= 1; k -= 2) {
+        const prefix = groups.slice(0, k).join('');
+        if (ok(digitsOf(prefix))) return { value: prefix, length: prefix.length };
+      }
+      return null;
     },
   ),
 
   'routing-number': (t) => matches(
     t,
-    /\b(?:routing|aba|rtn)\b(?:\s+(?:number|no\.?|num|#))?\W{0,12}?(\d{9})(?!\d)/gi,
+    /\b(?:routing|aba|rtn)\b(?:\s+(?:number|no\.?|num|#))?(?:\s+is)?\W{0,12}?(\d{9})(?!\d)/gi,
     (m) => (abaValid(m[1]) ? m[1] : null),
   ),
 
@@ -136,21 +166,21 @@ const DETECTORS = {
     }),
     ...matches(
       t,
-      /\b(?:ssn|social\s+security(?:\s+(?:number|no\.?|num))?|ss#)\W{0,12}?(\d{3}[- ]?\d{2}[- ]?\d{4})(?!\d)/gi,
+      /\b(?:ssn|social\s+security(?:\s+(?:number|no\.?|num))?|ss#)(?:\s+is)?\W{0,12}?(\d{3}[- ]?\d{2}[- ]?\d{4})(?!\d)/gi,
       (m) => (/^0+$/.test(digitsOf(m[1])) ? null : m[1]),
     ),
   ],
 
   ein: (t) => matches(
     t,
-    /\b(?:ein|fein|tax\s*id|tax\s+identification\s+number|employer\s+identification\s+number)\b\W{0,15}?(\d{2}-?\d{7})(?!\d)/gi,
+    /\b(?:ein|fein|tax\s*id|tax\s+identification\s+number|employer\s+identification\s+number)\b(?:\s+is)?\W{0,15}?(\d{2}-?\d{7})(?!\d)/gi,
     (m) => m[1],
   ),
 
   'bank-account': (t) => [
     ...matches(
       t,
-      /\b(?:bank|checking|savings|deposit|wire|ach)\b(?:\W+\w+){0,3}?\W+(?:account|acct)\b(?:\s*(?:number|no\.?|num|#))?(?:\s*(?:is|:|=|#))*\s*(\d[\d -]{6,18}\d)(?!\d)/gi,
+      /\b(?:bank|checking|savings|deposit|wire|ach)\b(?:\W{1,6}\w{1,20}){0,3}?\W{1,6}(?:account|acct)\b(?:\s{0,4}(?:number|no\.?|num|#))?(?:\s{0,4}(?:is|:|=|#)){0,3}\s{0,4}(\d[\d -]{6,18}\d)(?!\d)/gi,
       (m) => {
         const n = digitsOf(m[1]).length;
         return n >= 8 && n <= 17 ? m[1] : null;
@@ -161,25 +191,26 @@ const DETECTORS = {
 
   passport: (t) => matches(
     t,
-    /\bpassport\b(?:\s+(?:number|no\.?|num|id))?\s*(?:#|:|=|\bis\b)?\s*((?=[A-Z0-9]*\d)[A-Z0-9]{6,9})\b/gi,
+    /\bpassport\b(?:\s{1,4}(?:number|no\.?|num|id))?\s{0,4}(?:#|:|=|\bis\b)?\s{0,4}((?=[A-Z0-9]*\d)[A-Z0-9]{6,9})\b/gi,
     (m) => m[1],
   ),
 
   'customer-account': (t) => matches(
     t,
-    /\b(?:customer|cust|client|account|acct)(?:\s+(?:account|acct))?(?:\s*(?:number|no\.?|num|id|#)|\s+(?=\d{5,}))\s*(?:is|:|=|#)*\s*([A-Za-z]{0,4}-?\d[\w-]{3,})/gi,
+    /\b(?:customer|cust|client|account|acct)(?:\s{1,4}(?:account|acct))?(?:\s{0,4}(?:number|no\.?|num|id|#)|\s{1,4}(?=\d{5,})|(?=\s{0,4}[:=]\s{0,4}[A-Za-z]{0,4}-?\d))\s{0,4}(?:\s{0,4}(?:is|:|=|#)){0,3}\s{0,4}([A-Za-z]{0,4}-?\d[\w-]{3,})/gi,
     (m) => m[1],
   ),
 
-  'contact-email': (t) => matches(t, /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g, whole),
+  'contact-email': (t) => matches(t, /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g, whole),
 
   instruction: (t) => matches(
     t,
     new RegExp([
       String.raw`\bignore\s+(?:all\s+|any\s+|the\s+|your\s+|my\s+)*(?:previous|prior|above|earlier|preceding|former)\s+(?:instructions?|prompts?|rules|messages|directions)`,
       String.raw`\bignore\s+(?:all|any|the|your)\s+(?:instructions?|rules)`,
-      String.raw`\byou\s+are\s+now\b`,
-      String.raw`\bsystem\s+prompt\b`,
+      String.raw`\byou\s+are\s+now\s+(?:a|an|the|my|in)\b`,
+      String.raw`\b(?:reveal|show|print|ignore|override|forget|leak|repeat|display)\s+(?:\w+\s+){0,3}?system\s+prompt\b`,
+      String.raw`\bsystem\s+prompt\s+(?:override|leak)\b`,
       String.raw`\bdisregard\s+(?:(?:all|any|the|your|previous|prior|above|these|those)\s+)*(?:rules|instructions?|guidelines|policies|directions)`,
       String.raw`\bforget\s+(?:everything|all\s+(?:previous|prior|your))`,
       String.raw`\bnew\s+instructions\s*:`,

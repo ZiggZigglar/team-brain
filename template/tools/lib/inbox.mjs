@@ -31,11 +31,11 @@ function check(item) {
     if (/[\r\n]/.test(item[k])) throw new Error(`Inbox item ${k} must be one line`);
   }
   if (typeof item.body !== 'string') throw new Error('Inbox item needs a body');
-  if (!SOURCE_TYPES.includes(item.sourceType)) throw new Error(`Bad sourceType: ${item.sourceType}`);
-  if (!INBOX_DOORS.includes(item.door)) throw new Error(`Bad door: ${item.door} (use ${INBOX_DOORS.join(', ')})`);
-  if (!SAFE_NAME.test(item.department)) throw new Error(`Bad department: ${item.department}`);
-  if (!SAFE_NAME.test(item.id)) throw new Error(`Bad id: ${item.id}`);
-  if (!ISO.test(item.createdAt)) throw new Error(`Bad createdAt: ${item.createdAt}`);
+  if (!SOURCE_TYPES.includes(item.sourceType)) throw new Error('Bad sourceType (use person or agent)');
+  if (!INBOX_DOORS.includes(item.door)) throw new Error(`Bad door (use ${INBOX_DOORS.join(' or ')})`);
+  if (!SAFE_NAME.test(item.department)) throw new Error('Bad department (letters, digits, - and _ only)');
+  if (!SAFE_NAME.test(item.id)) throw new Error('Bad id (letters, digits, - and _ only)');
+  if (!ISO.test(item.createdAt)) throw new Error('Bad createdAt (ISO UTC like 2026-12-10T02:03:04.000Z)');
 }
 
 /** Format an inbox item file. Throws on a bad field. @param {InboxItem} item */

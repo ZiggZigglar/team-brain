@@ -35,3 +35,10 @@ test('parse returns null without front matter or with missing fields', () => {
 test('path', () => {
   assert.equal(inboxPath(item), 'inbox/dispatch/20261210T020304Z-a1b2c3.md');
 });
+
+test('format errors name the field, never the value', () => {
+  const secret = 'Zq9/very secret value';
+  for (const k of ['door', 'sourceType', 'department', 'id', 'createdAt']) {
+    assert.throws(() => formatInboxItem({ ...item, [k]: secret }), (e) => !e.message.includes(secret) && e.message.includes(k));
+  }
+});

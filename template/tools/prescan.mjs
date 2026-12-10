@@ -13,6 +13,13 @@ import { parseInboxItem } from './lib/inbox.mjs';
 import { listFiles } from './lib/notes.mjs';
 import { loadSettings, parseArgs } from './lib/settings.mjs';
 
+/** Span of the first `email:` line inside the front matter block, or null. */
+function ownEmailLine(text) {
+  const end = text.indexOf('\n---', 4);
+  const m = /^email: .*$/m.exec(end === -1 ? text : text.slice(0, end));
+  return m ? { start: m.index, end: m.index + m[0].length } : null;
+}
+
 /**
  * @param {string} inboxDir
  * @param {{ allowContactEmails?: boolean }} [options]
@@ -27,12 +34,13 @@ export function prescan(inboxDir, { allowContactEmails = false } = {}) {
     const path = join(inboxDir, rel);
     const text = readFileSync(path, 'utf8');
     const item = parseInboxItem(text);
-    // The body is what gets scanned, plus the author field. An item that does not parse is
-    // scanned whole so nothing slips through on a malformed header.
-    const parts = item ? [item.body, item.author] : [text];
+    // The whole raw file is scanned, so extra or duplicate header lines cannot hide anything.
+    // Only the item's own `email:` header line is exempt, and only from the contact-email rule.
+    const exempt = item ? ownEmailLine(text) : null;
     const rules = new Set();
-    for (const part of parts) {
-      for (const f of scan(part, { allowContactEmails }).findings) rules.add(f.rule);
+    for (const f of scan(text, { allowContactEmails }).findings) {
+      if (f.rule === 'contact-email' && exempt && f.index >= exempt.start && f.index < exempt.end) continue;
+      rules.add(f.rule);
     }
     if (rules.size === 0) clean.push(path);
     else quarantined.push({ path, id: item ? item.id : basename(rel, '.md'), rules: [...rules] });

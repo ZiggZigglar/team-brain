@@ -73,3 +73,16 @@ test('an item without front matter is still scanned and gets a filename id', () 
   assert.equal(r.quarantined[0].id, '20261210T020304Z-raw9');
   assert.deepEqual(r.quarantined[0].rules, ['password']);
 });
+
+test('extra or duplicate front matter lines are scanned; the item own email line is not', () => {
+  const root = tmp();
+  const good = formatInboxItem({ ...base, id: 'dup1', body: 'Fine text.' });
+  put(root, 'inbox/a/20261210T020304Z-dup1.md', good.replace('---\nFine', '---\nFine') + '');
+  put(root, 'inbox/a/20261210T020305Z-dup2.md', good.replace('\nid: dup1', '\nid: dup2\nextra: password: hunter2x'));
+  put(root, 'inbox/a/20261210T020306Z-dup3.md', good.replace('\nid: dup1', '\nid: dup3\nemail: someone@bluebird.example'));
+  const r = prescan(`${root}/inbox`);
+  assert.equal(r.clean.length, 1);
+  assert.ok(r.clean[0].endsWith('dup1.md'));
+  const ids = r.quarantined.map((q) => q.id).sort();
+  assert.deepEqual(ids, ['dup2', 'dup3']);
+});
