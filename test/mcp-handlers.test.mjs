@@ -236,3 +236,31 @@ test('search caches note text by blob sha', async () => {
   assert.match(r.results[0].snippets[0], /seven/);
   assert.equal(blobs(), 2);
 });
+
+test('read_note does not leak a restricted note through an in-repo symlink', async () => {
+  const fake = fakeGithub({ files: { ...notes, 'company/link.md': { symlink: '../departments/finance/budget.md' }, 'company/out.md': { symlink: '../../etc/passwd' } } });
+  const ctx = makeCtx(fake, { config: restricted, user: { groups: ['g-sales'] } });
+  for (const path of ['company/link.md', 'company/out.md']) {
+    const r = await readNote({ path }, ctx);
+    assert.equal(r.ok, false, path);
+    assert.ok(!JSON.stringify(r).includes('budget is approved'));
+  }
+  assert.equal((await readNote({ path: 'company/about.md' }, ctx)).ok, true);
+});
+
+test('read_note refuses when the contents answer is for a different path (truncated tree fallback)', async () => {
+  const fake = fakeGithub({ files: { ...notes, 'company/link.md': { symlink: '../departments/finance/budget.md' } }, truncated: true });
+  const ctx = makeCtx(fake, { config: restricted, user: { groups: ['g-sales'] } });
+  assert.equal((await readNote({ path: 'company/link.md' }, ctx)).ok, false);
+  assert.equal((await readNote({ path: 'company/about.md' }, ctx)).ok, true);
+});
+
+test('blob cache skips blobs over 256 KB', async () => {
+  const big = 'wombat ' + 'x'.repeat(260 * 1024) + '\n';
+  const fake = fakeGithub({ files: { 'company/big.md': big } });
+  const blobs = () => fake.calls.filter((c) => c.path.includes('/git/blobs/')).length;
+  const ctx = makeCtx(fake);
+  await search({ query: 'wombat' }, ctx);
+  await search({ query: 'wombat' }, ctx);
+  assert.equal(blobs(), 2);
+});

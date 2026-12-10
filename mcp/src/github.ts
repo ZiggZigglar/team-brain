@@ -45,8 +45,9 @@ export async function getFileText(g: GithubCtx, repo: string, path: string): Pro
   const res = await call(g, 'GET', url);
   if (res.status === 404) return null;
   if (!res.ok) throw new GithubError(res.status);
-  const j = (await res.json()) as { type?: string; encoding?: string; content?: string };
-  if (j.type !== 'file') return null;
+  const j = (await res.json()) as { type?: string; path?: string; encoding?: string; content?: string };
+  // GitHub answers an in-repo symlink with the target file; only accept an answer for the exact path asked.
+  if (j.type !== 'file' || j.path !== path) return null;
   if (j.encoding === 'base64' && typeof j.content === 'string') return Buffer.from(j.content, 'base64').toString('utf8');
   // Large files come back without inline content: fetch the raw bytes.
   const raw = await call(g, 'GET', url, { raw: true });

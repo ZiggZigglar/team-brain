@@ -88,7 +88,18 @@ export async function readNote(input: { path: string }, ctx: Ctx): Promise<ReadN
   const path = normalizeNotePath(input?.path);
   if (!path || !canReadPath(ctx.config, ctx.user.groups, path)) return fail(NOT_FOUND);
   try {
-    const content = await getFileText(ctx.github, ctx.github.mainRepo, path);
+    // Resolve through the git tree so symlinks are never followed: only regular files are read, by blob sha.
+    const { files, truncated } = await listFiles(ctx.github, ctx.github.mainRepo);
+    const entry = files.find((f) => f.path === path);
+    let content: string | null;
+    if (entry) {
+      content = entry.mode === '100644' || entry.mode === '100755' ? await cachedBlob(ctx.github, entry.sha) : null;
+    } else if (truncated) {
+      // The tree was cut short: fall back to the contents API, which only counts when it answers for this exact path.
+      content = await getFileText(ctx.github, ctx.github.mainRepo, path);
+    } else {
+      content = null;
+    }
     if (content === null) return fail(NOT_FOUND);
     return { ok: true, message: `Read ${path}.`, path, content };
   } catch (e) {
@@ -100,6 +111,7 @@ export async function readNote(input: { path: string }, ctx: Ctx): Promise<ReadN
 
 const MAX_FILES_SCANNED = 150;
 const CACHE_LIMIT = 500;
+const CACHE_MAX_ENTRY = 256 * 1024;
 /** Note text by blob sha. Content addressed, so it is safe to share; access is checked by path before any fetch. */
 const blobCache = new Map<string, string>();
 async function cachedBlob(g: GithubCtx, sha: string): Promise<string> {
@@ -107,6 +119,7 @@ async function cachedBlob(g: GithubCtx, sha: string): Promise<string> {
   const hit = blobCache.get(key);
   if (hit !== undefined) return hit;
   const text = await getBlobText(g, g.mainRepo, sha);
+  if (text.length > CACHE_MAX_ENTRY) return text;
   if (blobCache.size >= CACHE_LIMIT) blobCache.delete(blobCache.keys().next().value as string);
   blobCache.set(key, text);
   return text;

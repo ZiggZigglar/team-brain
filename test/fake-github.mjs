@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { posix } from 'node:path';
 
 // A fake GitHub REST API for MCP handler tests. Injected as ctx.github.fetch; never touches the network.
 export function fakeGithub({ owner = 'bluebird', mainRepo = 'brain', inboxRepo = 'brain-inbox', branch = 'main', files = {}, commits = [], truncated = false } = {}) {
@@ -33,8 +34,15 @@ export function fakeGithub({ owner = 'bluebird', mainRepo = 'brain', inboxRepo =
       const v = store.get(path);
       const accept = headers.Accept ?? '';
       if (accept.includes('raw')) return new Response(text(v), { status: 200 });
-      if (typeof v !== 'string') return json(200, { type: 'symlink', target: v.symlink });
-      return json(200, { type: 'file', encoding: 'base64', content: Buffer.from(v).toString('base64') });
+      if (typeof v !== 'string') {
+        // Like GitHub: an in-repo symlink answers with the TARGET as a normal file (target's path);
+        // only an out-of-repo target comes back as type symlink.
+        const target = posix.normalize(posix.join(posix.dirname(path), v.symlink));
+        const tv = store.get(target);
+        if (typeof tv === 'string') return json(200, { type: 'file', path: target, encoding: 'base64', content: Buffer.from(tv).toString('base64') });
+        return json(200, { type: 'symlink', path, target: v.symlink });
+      }
+      return json(200, { type: 'file', path, encoding: 'base64', content: Buffer.from(v).toString('base64') });
     }
     if (rest.startsWith('git/trees/') && repo === mainRepo) {
       return json(200, { truncated, tree: [...store].map(([p, v]) => ({ path: p, type: 'blob', sha: shaOf(v), mode: typeof v === 'string' ? '100644' : '120000' })) });
