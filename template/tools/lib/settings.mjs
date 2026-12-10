@@ -1,0 +1,44 @@
+// Tolerant settings for the no-AI tools: thresholds and timezone from the company
+// config when one exists, else the defaults. Never throws on a missing or odd config.
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { CONFIG_PATH, DEFAULT_THRESHOLDS } from './config.mjs';
+import { isValidTimezone, isIsoDate, todayIn } from './dates.mjs';
+
+export function loadSettings(repoRoot = '.') {
+  let raw = {};
+  const file = join(repoRoot, CONFIG_PATH);
+  if (existsSync(file)) {
+    try { raw = JSON.parse(readFileSync(file, 'utf8')) ?? {}; } catch { raw = {}; }
+  }
+  const t = raw && typeof raw.thresholds === 'object' && raw.thresholds ? raw.thresholds : {};
+  const thresholds = { ...DEFAULT_THRESHOLDS };
+  for (const k of Object.keys(DEFAULT_THRESHOLDS)) {
+    if (typeof t[k] === 'number' && Number.isFinite(t[k]) && t[k] > 0) thresholds[k] = t[k];
+  }
+  const timezone = isValidTimezone(raw.timezone) ? raw.timezone : 'UTC';
+  const departments = Array.isArray(raw.departments) ? raw.departments : [];
+  return { thresholds, timezone, departments };
+}
+
+/** Today for a CLI run: `--today` flag if valid, else the company's timezone. */
+export function resolveToday(flag, timezone, now = new Date()) {
+  if (flag !== undefined) {
+    if (!isIsoDate(flag)) throw new Error(`--today must be a date like 2026-12-10 (got ${flag})`);
+    return flag;
+  }
+  return todayIn(timezone, now);
+}
+
+/** Tiny argv parser: positionals plus --flag and --flag value pairs. */
+export function parseArgs(argv, valueFlags = []) {
+  const positional = [], flags = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith('--')) {
+      const k = a.slice(2);
+      flags[k] = valueFlags.includes(k) ? argv[++i] : true;
+    } else positional.push(a);
+  }
+  return { positional, flags };
+}
