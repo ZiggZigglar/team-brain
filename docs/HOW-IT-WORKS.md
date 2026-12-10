@@ -1,0 +1,119 @@
+# How team-brain works
+
+This page follows one fact from the moment someone says it to the moment it is in the
+brain. The examples use the made-up Bluebird Freight Co.
+
+## The pieces
+
+- The brain repo: a private GitHub repo of markdown notes (`company/` and
+  `departments/<name>/`). Only the nightly pipeline changes the notes.
+- The inbox repo: a separate private repo holding one small file per new fact. It is separate
+  so that a secret pasted by mistake never reaches the brain's history.
+- The nightly editor: a GitHub Actions workflow that runs Claude with locked-down tools,
+  then runs plain scripts (no AI) to check and apply what Claude proposed.
+- Champions: one person per department who approves risky changes, by email or Teams, with
+  no GitHub account needed.
+- The MCP tools: `search`, `read_note`, `whats_new` and `add_to_inbox`, hosted by your own
+  MCP server, so assistants can read the brain and add facts.
+
+## Step 1: a fact enters the inbox
+
+There are two doors.
+
+1. MCP: an assistant calls `add_to_inbox`. The author is taken from your server's sign-in,
+   never from what the model says. A pattern scan refuses obvious secrets on the spot. If an
+   item is accepted, it is written to the inbox repo as
+   `inbox/<department>/<timestamp>-<id>.md`, with author, source type (person or agent),
+   door and the text.
+2. Forms: a Microsoft Form per department, sent by a Power Automate flow to the inbox repo,
+   where a small workflow writes the file (`power-automate/inbox-repo/`). This door does no
+   scan of its own; the nightly pre-scan below covers it.
+
+## Step 2: the nightly run (2 AM company time)
+
+The workflow `nightly-editor.yml` runs the steps below in order. GitHub schedules are in
+UTC, so setup writes the one or two UTC times that can be 2 AM in your timezone, and a gate
+step skips the run that is not 2 AM local.
+
+1. Pre-scan (no AI). Every inbox item goes through the safety scanner. Flagged items are
+   deleted from the inbox checkout before Claude runs, so the editor never reads them. The
+   admin gets an alert with the item id and the rule name only.
+2. Claude reads the clean items and the existing notes and writes one file,
+   `.editor/proposals.json`. It can read files and write that one file, nothing else: no
+   shell, no web, no subagents, no MCP tools, and it cannot read `.git` folders. Its rules
+   are in `template/editor/CLAUDE.md`; the file format is in `template/editor/PROPOSALS.md`.
+3. Workspace check. If Claude changed any file other than the proposals file, the night is
+   thrown away.
+4. Validate. A plain script checks every entry. It rejects a line whose author, door or date
+   does not match the inbox items it came from, whose words are not mostly from those items
+   (and whose numbers are not all from them), or that contains a secret. A newer agent line
+   aimed at a person's fact becomes a question instead of a change.
+5. Apply. Each valid change gets its own branch (`brain/<night>/<id>`), commit and GitHub
+   issue. Questions become issues only.
+6. Guard. The fact-loss guard compares before and after. If any fact line vanished (a struck
+   line counts as present) or a note shrank by more than 10 percent, everything the night did
+   is thrown away and the admin is alerted.
+7. Housekeeping. Old facts get a `[stale]` marker, struck lines older than 30 days move to
+   the department's `archive/` folder, `INDEX.md` files are rebuilt from each note's labels,
+   a run record is written, and processed inbox files are removed from the inbox repo.
+
+Counts in every report come from the real git diff, never from what the model says.
+
+## The facts themselves
+
+A fact is one line: `- 2026-12-10 (Jane Doe, via MCP): The text.` An agent author reads
+`(Quote Bot, agent, via MCP)`. The door is `MCP`, `Forms` or `editor`. A replaced fact is
+struck: `- ~~...~~ (superseded 2026-12-11 by editor: reason)` and the new fact goes below it.
+Rules for who wins:
+
+- Human beats agent: an agent's newer line never strikes a person's fact. It becomes a
+  question for the champion.
+- Newer beats older for two lines of the same rank.
+- Instruction-like text is never filed as a fact.
+
+## Step 3: approval
+
+Each change is labeled with its department (`dept:<name>`). A change waits when any of these
+is true:
+
+- the department was added less than 30 days ago (every change waits in that period);
+- the editor marked it a conflict or unsure;
+- it is a note under `company/`.
+
+Waiting changes get the label `pending-approval`. A free Power Automate flow sends the
+champion an approval in Outlook or Teams, and the answer becomes the label `approved` or
+`rejected`. The approval workflow then re-applies the change on the current default branch
+(it does not merge the old branch), runs the guard and pushes, or drops the branch with a log
+note. Only the approval service account and listed admins can add those labels.
+
+Everything else merges on its own and the champion gets an FYI. The issue carries `fyi` and
+`undo-window`. For 7 days the champion can add `undo`, and the revert workflow undoes that
+one commit. No answer after 7 days means Keep.
+
+The daily sweep also marks an approval that waited 28 days `timed-out` (it stays open) and
+re-runs any label whose workflow run was dropped. The weekly digest, Monday 8 AM company
+time, flags approvals pending over 3 days.
+
+## Step 4: reading the brain
+
+The MCP read tools filter by the signed-in user's groups using the `access` map in the
+config. With no map, everyone reads everything. `company/` is readable by everyone. If
+SharePoint publishing is on, a 3 AM workflow renders active notes to HTML pages, one folder
+per department, with folder permissions from the same map. It is a read-only copy.
+
+## The scheduled workflows
+
+| Workflow | When | What it does |
+| --- | --- | --- |
+| Nightly editor | 2 AM company time | Steps 1 to 7 above |
+| Approvals | on a label | Approve, reject or undo a change |
+| Sweep | daily | Ends undo windows, marks 28-day timeouts, re-runs dropped labels |
+| Weekly digest | Monday 8 AM | A Teams card for the admin |
+| SharePoint publish | 3 AM, only if enabled | HTML copy of the active notes |
+
+## Who signs in to Claude
+
+The editor can use an Anthropic API key, a Claude subscription token (`claude setup-token`),
+Amazon Bedrock or Google Vertex (both through OIDC), or Microsoft Foundry (OIDC with an Azure
+login). Setup stores the matching GitHub secrets and fills in the workflow inputs. The model
+defaults to `claude-sonnet-5-5`, with a cap of 30 turns. See [CONFIG.md](CONFIG.md).

@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>team-brain: one page for the COO</title>
+<style>
+  @page { size: Letter; margin: 0; }
+  :root {
+    --paper: #f7f2e7;
+    --sheet: #fcfaf3;
+    --ink: #1f2b30;
+    --soft: #5b6a6e;
+    --rule: #cfc7b3;
+    --red: #a23b2a;
+    --green: #3f6b52;
+    --serif: 'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, 'DejaVu Serif', serif;
+    --sans: 'Avenir Next', 'Segoe UI', Lato, 'DejaVu Sans', sans-serif;
+    --mono: ui-monospace, Menlo, Consolas, 'DejaVu Sans Mono', monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--paper); }
+  body {
+    width: 8.5in; height: 11in; overflow: hidden;
+    font-family: var(--sans); color: var(--ink); font-size: 11pt; line-height: 1.45;
+    -webkit-print-color-adjust: exact; print-color-adjust: exact;
+  }
+  .page { padding: 0.5in 0.55in 0.4in; height: 11in; display: flex; flex-direction: column; }
+  header { border-bottom: 3px double var(--ink); padding-bottom: 9px; }
+  h1 { font-family: var(--serif); font-weight: 700; font-size: 27pt; line-height: 1.12; margin: 0; letter-spacing: -0.01em; }
+  .sub { font-family: var(--serif); font-style: italic; color: var(--soft); font-size: 11.5pt; margin: 4px 0 0; }
+  h2 { font-family: var(--serif); font-size: 14.5pt; margin: 0 0 8px; font-weight: 700; }
+  .diagram { margin: 22px 0 0; }
+  .diagram svg { display: block; width: 100%; height: auto; }
+  .cols { display: grid; grid-template-columns: 1fr 1.18fr; column-gap: 0.3in; margin-top: 30px; }
+  .why p { margin: 0 0 9px; }
+  .checks { list-style: none; margin: 0; padding: 0; counter-reset: c; }
+  .checks li { position: relative; padding: 0 0 9px 28px; counter-increment: c; }
+  .checks li::before {
+    content: counter(c); position: absolute; left: 0; top: 1px; width: 19px; height: 19px; border-radius: 50%;
+    border: 1.4px solid var(--red); color: var(--red); font: 700 9pt/16.5px var(--serif); text-align: center;
+  }
+  .checks b { font-weight: 700; }
+  footer { margin-top: auto; border-top: 1px solid var(--rule); padding-top: 7px; color: var(--soft); font-size: 8.6pt; display: flex; justify-content: space-between; gap: 18px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <h1>One place everyone can trust</h1>
+    <p class="sub">team-brain keeps shared company knowledge current, reviewed and safe, with nobody playing librarian.</p>
+  </header>
+
+  <section class="diagram" aria-label="How a fact moves from the inbox to the company brain">
+    <svg viewBox="0 0 720 318" xmlns="http://www.w3.org/2000/svg" font-family="'Avenir Next','Segoe UI',Lato,'DejaVu Sans',sans-serif">
+      <defs>
+        <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 1 L9 5 L0 9 z" fill="#1f2b30"/></marker>
+      </defs>
+
+      <!-- Four ledger sheets. Each has a double-ruled head, a red margin line and faint ruled lines. -->
+      <g id="sheet1">
+        <rect x="6" y="38" width="152" height="196" fill="#fcfaf3" stroke="#1f2b30" stroke-width="1.2"/>
+        <line x1="6" y1="64" x2="158" y2="64" stroke="#1f2b30" stroke-width="1"/><line x1="6" y1="67" x2="158" y2="67" stroke="#1f2b30" stroke-width="1"/>
+        <line x1="24" y1="38" x2="24" y2="234" stroke="#a23b2a" stroke-width="1"/>
+        <text x="31" y="57" font-family="'Iowan Old Style','Palatino Linotype',Palatino,Georgia,'DejaVu Serif',serif" font-size="12.2" font-weight="700">Inbox</text>
+        <g stroke="#cfc7b3" stroke-width="0.8"><line x1="6" y1="90" x2="158" y2="90"/><line x1="6" y1="112" x2="158" y2="112"/><line x1="6" y1="134" x2="158" y2="134"/><line x1="6" y1="156" x2="158" y2="156"/><line x1="6" y1="178" x2="158" y2="178"/><line x1="6" y1="200" x2="158" y2="200"/><line x1="6" y1="222" x2="158" y2="222"/></g>
+        <g font-size="9.6" fill="#1f2b30">
+          <text x="31" y="84">People and AI</text><text x="31" y="106">assistants drop in</text><text x="31" y="128">one fact at a time,</text><text x="31" y="150">from a chat tool or</text><text x="31" y="172">a simple web form.</text>
+        </g>
+        <g font-family="ui-monospace,Menlo,Consolas,'DejaVu Sans Mono',monospace" font-size="7.6" fill="#5b6a6e">
+          <text x="31" y="196">Dana Reyes, Sales:</text><text x="31" y="207">"Dry van rate is now</text><text x="31" y="218">2.40 dollars per mile."</text>
+        </g>
+      </g>
+
+      <g id="sheet2">
+        <rect x="196" y="38" width="152" height="196" fill="#fcfaf3" stroke="#1f2b30" stroke-width="1.2"/>
+        <line x1="196" y1="64" x2="348" y2="64" stroke="#1f2b30" stroke-width="1"/><line x1="196" y1="67" x2="348" y2="67" stroke="#1f2b30" stroke-width="1"/>
+        <line x1="214" y1="38" x2="214" y2="234" stroke="#a23b2a" stroke-width="1"/>
+        <text x="221" y="57" font-family="'Iowan Old Style','Palatino Linotype',Palatino,Georgia,'DejaVu Serif',serif" font-size="12.2" font-weight="700">Nightly editor</text>
+        <g stroke="#cfc7b3" stroke-width="0.8"><line x1="196" y1="90" x2="348" y2="90"/><line x1="196" y1="112" x2="348" y2="112"/><line x1="196" y1="134" x2="348" y2="134"/><line x1="196" y1="156" x2="348" y2="156"/><line x1="196" y1="178" x2="348" y2="178"/><line x1="196" y1="200" x2="348" y2="200"/><line x1="196" y1="222" x2="348" y2="222"/></g>
+        <g font-size="9.6" fill="#1f2b30">
+          <text x="221" y="84">At 2 AM Claude reads</text><text x="221" y="106">the new facts and</text><text x="221" y="128">proposes where each</text><text x="221" y="150">belongs. Plain scripts,</text><text x="221" y="172">not AI, check the work</text><text x="221" y="194">and make the changes.</text>
+        </g>
+      </g>
+
+      <g id="sheet3">
+        <rect x="386" y="38" width="152" height="196" fill="#fcfaf3" stroke="#1f2b30" stroke-width="1.2"/>
+        <line x1="386" y1="64" x2="538" y2="64" stroke="#1f2b30" stroke-width="1"/><line x1="386" y1="67" x2="538" y2="67" stroke="#1f2b30" stroke-width="1"/>
+        <line x1="404" y1="38" x2="404" y2="234" stroke="#a23b2a" stroke-width="1"/>
+        <text x="411" y="57" font-family="'Iowan Old Style','Palatino Linotype',Palatino,Georgia,'DejaVu Serif',serif" font-size="11" font-weight="700">Champion approval</text>
+        <g stroke="#cfc7b3" stroke-width="0.8"><line x1="386" y1="90" x2="538" y2="90"/><line x1="386" y1="112" x2="538" y2="112"/><line x1="386" y1="134" x2="538" y2="134"/><line x1="386" y1="156" x2="538" y2="156"/><line x1="386" y1="178" x2="538" y2="178"/><line x1="386" y1="200" x2="538" y2="200"/><line x1="386" y1="222" x2="538" y2="222"/></g>
+        <g font-size="9.6" fill="#1f2b30">
+          <text x="411" y="84">Each department has a</text><text x="411" y="106">champion. Anything new,</text><text x="411" y="128">doubtful or in conflict</text><text x="411" y="150">waits for a yes or no by</text><text x="411" y="172">email or Teams. Routine</text><text x="411" y="194">changes go through with</text><text x="411" y="216">a note to the champion.</text>
+        </g>
+      </g>
+
+      <g id="sheet4">
+        <rect x="576" y="38" width="138" height="196" fill="#fcfaf3" stroke="#1f2b30" stroke-width="1.2"/>
+        <line x1="576" y1="64" x2="714" y2="64" stroke="#1f2b30" stroke-width="1"/><line x1="576" y1="67" x2="714" y2="67" stroke="#1f2b30" stroke-width="1"/>
+        <line x1="594" y1="38" x2="594" y2="234" stroke="#a23b2a" stroke-width="1"/>
+        <text x="601" y="57" font-family="'Iowan Old Style','Palatino Linotype',Palatino,Georgia,'DejaVu Serif',serif" font-size="12.2" font-weight="700">Company brain</text>
+        <g stroke="#cfc7b3" stroke-width="0.8"><line x1="576" y1="90" x2="714" y2="90"/><line x1="576" y1="112" x2="714" y2="112"/><line x1="576" y1="134" x2="714" y2="134"/><line x1="576" y1="156" x2="714" y2="156"/><line x1="576" y1="178" x2="714" y2="178"/><line x1="576" y1="200" x2="714" y2="200"/><line x1="576" y1="222" x2="714" y2="222"/></g>
+        <g font-size="9.6" fill="#1f2b30">
+          <text x="601" y="84">Plain notes in a private</text><text x="601" y="106">repo. Anyone's AI</text><text x="601" y="128">assistant can look up</text><text x="601" y="150">an answer, limited to</text><text x="601" y="172">what they may see.</text>
+        </g>
+        <g font-family="ui-monospace,Menlo,Consolas,'DejaVu Sans Mono',monospace" font-size="7.2">
+          <text x="601" y="196" fill="#5b6a6e" text-decoration="line-through">2.10 per mile (Oct)</text>
+          <text x="601" y="210" fill="#1f2b30">2.40 per mile (Dec)</text>
+        </g>
+        <line x1="601" y1="193" x2="700" y2="193" stroke="#a23b2a" stroke-width="0.9"/>
+      </g>
+
+      <!-- Flow arrows between the sheets -->
+      <g stroke="#1f2b30" stroke-width="1.6" fill="none" marker-end="url(#arr)">
+        <line x1="160" y1="136" x2="193" y2="136"/><line x1="350" y1="136" x2="383" y2="136"/><line x1="540" y1="136" x2="573" y2="136"/>
+      </g>
+
+      <!-- Numbered check marks, matching the list below -->
+      <g font-family="'Iowan Old Style','Palatino Linotype',Palatino,Georgia,'DejaVu Serif',serif" font-weight="700" font-size="12" text-anchor="middle" fill="#fcfaf3" stroke="#a23b2a" stroke-width="1.6">
+        <circle cx="177" cy="116" r="10"/><circle cx="272" cy="26" r="10"/><circle cx="369" cy="116" r="10"/><circle cx="462" cy="26" r="10"/><circle cx="557" cy="116" r="10"/>
+      </g>
+      <g font-family="'Iowan Old Style','Palatino Linotype',Palatino,Georgia,'DejaVu Serif',serif" font-weight="700" font-size="12" text-anchor="middle" fill="#a23b2a">
+        <text x="177" y="120.5">1</text><text x="272" y="30.5">2</text><text x="369" y="120.5">3</text><text x="462" y="30.5">4</text><text x="557" y="120.5">5</text>
+      </g>
+      <g stroke="#a23b2a" stroke-width="1.2"><line x1="272" y1="36" x2="272" y2="38"/><line x1="462" y1="36" x2="462" y2="38"/></g>
+
+      <!-- Return path: a change that is undone, drawn as a quiet loop under the sheets -->
+      <path d="M 645 234 L 645 262 L 462 262 L 462 236" fill="none" stroke="#3f6b52" stroke-width="1.3" stroke-dasharray="4 3" marker-end="url(#arr)"/>
+      <g font-size="9.6" fill="#3f6b52" font-style="italic" font-family="'Iowan Old Style','Palatino Linotype',Palatino,Georgia,'DejaVu Serif',serif">
+        <text x="472" y="278">a merged change can be undone for 7 days</text>
+      </g>
+      <g font-size="9.6" fill="#5b6a6e" font-style="italic" font-family="'Iowan Old Style','Palatino Linotype',Palatino,Georgia,'DejaVu Serif',serif">
+        <text x="6" y="262">Secrets are pulled out before the editor reads anything.</text>
+        <text x="6" y="278">Nothing is ever deleted: a replaced fact is struck through and kept.</text>
+        <text x="6" y="294">Every fact is one dated, signed line, so you can see who said what.</text>
+      </g>
+      <text x="714" y="312" text-anchor="end" font-size="8.4" fill="#5b6a6e">Red numbers mark the safety checks, listed below.</text>
+    </svg>
+  </section>
+
+  <div class="cols">
+    <section class="why">
+      <h2>Why it matters</h2>
+      <p>Prices, hours and policies change, and the old answer lives on in someone's chat or memory. People then give customers different answers.</p>
+      <p>With team-brain there is one current answer, and an AI assistant can look it up instead of guessing.</p>
+      <p>It costs people almost nothing. They state a fact in plain words. The nightly editor files it, and a champion only sees the changes that need a human eye.</p>
+      <p>The notes are ordinary text files in your own private GitHub repo, so you can read them, search them and take them with you.</p>
+    </section>
+    <section>
+      <h2>The safety checks</h2>
+      <ol class="checks">
+        <li><b>Secrets and orders stay out.</b> Passwords, keys, card numbers, bank and ID numbers are refused. So is text that tries to give orders to the editor.</li>
+        <li><b>The editor is boxed in.</b> It cannot run programs or browse the web, and it may write one file only.</li>
+        <li><b>Nothing can quietly vanish.</b> If any fact goes missing, or a note shrinks by more than 10 percent, the whole night is thrown away.</li>
+        <li><b>People decide.</b> Anything new, doubtful or in conflict waits for the champion. An AI agent never overwrites a person's fact; it becomes a question.</li>
+        <li><b>Everything can be undone.</b> Changes that merge on their own can be reversed for 7 days. Access follows each person's company login.</li>
+      </ol>
+    </section>
+  </div>
+
+  <footer>
+    <span>Open source (MIT). Runs on your GitHub and Microsoft 365. Details in the README and docs/SECURITY.md.</span>
+    <span>The company in the example, Bluebird Freight Co., is made up.</span>
+  </footer>
+</div>
+</body>
+</html>
