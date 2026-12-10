@@ -79,8 +79,9 @@ test('sweep picks up labels whose workflow run was dropped (approved, rejected, 
   assert.deepEqual(r.reprocessed.map((x) => [x.issue, x.label, x.status]), [[2, 'approved', 'applied']]);
   assert.ok(fx.showOrigin('departments/finance/billing.md').includes('second sign-off'));
   addLabel(fx.gh, 2, 'undo');
-  assert.deepEqual(sweep(fx, 0).reprocessed.map((x) => [x.issue, x.label, x.status]), [[2, 'undo', 'undone']]);
-  assert.deepEqual(sweep(fx, 0).reprocessed, [], 'nothing left to do');
+  const later = { ...opts(fx), now: new Date(daysLater(0).getTime() + 2 * 3600000) };
+  assert.deepEqual(runSweep(fx.root, later).reprocessed.map((x) => [x.issue, x.label, x.status]), [[2, 'undo', 'undone']]);
+  assert.deepEqual(runSweep(fx.root, later).reprocessed, [], 'nothing left to do');
 });
 
 test('sweep honors only labels added by an allowed actor', () => {
@@ -97,4 +98,26 @@ test('a failed log commit stops the sweep before any timed-out label is set', ()
   const guard = () => ({ ok: false, violations: [{ type: 'shrunk' }] });
   assert.throws(() => sweep(fx, 30, { guard }), /log/i);
   assert.ok(!fx.gh.labels(2).includes('timed-out'));
+});
+
+test('sweep leaves a fresh label (under 60 minutes) to the live workflow run', () => {
+  const fx = setup();
+  fx.gh.setNow('2026-12-10T09:00:00Z');
+  addLabel(fx.gh, 2, 'approved');
+  const early = runSweep(fx.root, { ...opts(fx), now: new Date('2026-12-10T09:30:00Z') });
+  assert.deepEqual(early.reprocessed, []);
+  assert.equal(fx.gh.issue(2).state, 'OPEN');
+  const late = runSweep(fx.root, { ...opts(fx), now: new Date('2026-12-10T10:01:00Z') });
+  assert.deepEqual(late.reprocessed.map((x) => x.status), ['applied']);
+});
+
+test('a failure while re-processing one issue is reported and does not stop the sweep', () => {
+  const fx = setup();
+  addLabel(fx.gh, 2, 'approved');
+  fx.gh.failOn('issue view');
+  const errors = [];
+  const r = sweep(fx, 30, { onError: (e) => errors.push(e) });
+  assert.deepEqual(r.reprocessed.map((x) => [x.issue, x.status]), [[2, 'error']]);
+  assert.deepEqual(errors, [{ issue: 2, label: 'approved', error: 'Error' }]);
+  assert.deepEqual(r.timedOut.map((t) => t.issue), [2], 'the timeout step still ran');
 });

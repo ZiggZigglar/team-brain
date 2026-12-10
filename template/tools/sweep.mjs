@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // Daily sweep (run by .github/workflows/sweep.yml). No AI. Three jobs:
 //
-//   0. Re-run labels that never got processed (a dropped or failed workflow run).
+//   0. Re-run labels that never got processed (a dropped or failed workflow run). Labels younger
+//      than 60 minutes are left to the live run. A failure on one issue is reported (issue
+//      number and error class only) and the sweep goes on.
 //   1. Undo window: an `undo-window` issue older than thresholds.undoWindowDays (7) loses
 //      the label (and an open FYI issue is closed). No answer means Keep. Age is measured from the `at` timestamp in the
 //      issue's `applied` comment block (falls back to the issue's creation time).
@@ -33,7 +35,7 @@ const DAY = 86400000;
  * @returns {{ kept: number[], timedOut: { issue: number, department: string, note: string }[],
  *   reprocessed: { issue: number, label: string, status: string }[] }}
  */
-export function runSweep(root, { push = false, remote = 'origin', env, now = new Date(), today, guard } = {}) {
+export function runSweep(root, { push = false, remote = 'origin', env, now = new Date(), today, guard, onError = (e) => process.stderr.write(`sweep: could not re-process issue #${e.issue} (${e.label}): ${e.error}\n`) } = {}) {
   const settings = loadSettings(root);
   today ??= resolveToday(undefined, settings.timezone, now);
   const { undoWindowDays, approvalTimeoutDays } = settings.thresholds;
@@ -45,20 +47,27 @@ export function runSweep(root, { push = false, remote = 'origin', env, now = new
   //    concurrency group, and a run can fail). The actor comes from the label event, so a label
   //    added by a stranger is still refused. Nothing to do until approvals are configured.
   const reprocessed = [];
+  const FRESH = 60 * 60 * 1000; // a label younger than this is still the live workflow run's job
+  const retryLabel = (issue, label, fn) => {
+    try {
+      const who = labelActor(root, env, issue.number, label);
+      if (!who) return;
+      if (who.at && now.getTime() - new Date(who.at).getTime() < FRESH) return;
+      reprocessed.push({ issue: issue.number, label, status: fn(who.login).status });
+    } catch (e) {
+      const entry = { issue: issue.number, label, error: e?.constructor?.name ?? 'Error' };
+      reprocessed.push({ issue: issue.number, label, status: 'error' });
+      onError(entry);
+    }
+  };
   if (settings.approvals.serviceAccount) {
     for (const label of ['approved', 'rejected']) {
       for (const issue of listIssues(root, env, { state: 'open', label })) {
-        const actor = labelActor(root, env, issue.number, label);
-        if (!actor) continue;
-        const r = handleApproval(root, { ...common, issue: issue.number, label, sender: actor });
-        reprocessed.push({ issue: issue.number, label, status: r.status });
+        retryLabel(issue, label, (sender) => handleApproval(root, { ...common, issue: issue.number, label, sender }));
       }
     }
     for (const issue of listIssues(root, env, { state: 'all', label: 'undo' })) {
-      const actor = labelActor(root, env, issue.number, 'undo');
-      if (!actor) continue;
-      const r = handleUndo(root, { ...common, issue: issue.number, sender: actor });
-      reprocessed.push({ issue: issue.number, label: 'undo', status: r.status });
+      retryLabel(issue, 'undo', (sender) => handleUndo(root, { ...common, issue: issue.number, sender }));
     }
   }
 

@@ -115,14 +115,17 @@ export function handleApproval(root, { issue: n, label, sender, push = false, re
     editLabels(root, env, issue, { remove: [label] });
     return { status: 'bad-issue' };
   }
-  const evidence = label === 'approved' ? branchNote(root, env, m, { push, remote }) : null;
-  if (label === 'approved' && (evidence === null || !evidenceOk(m, evidence))) {
+  const G = (args) => git(root, args, env);
+  // After a half-finished approval the branch is already deleted; the commits on the default
+  // branch are then the proof, and publish() below only has the issue steps left to finish.
+  const priorSha = label === 'approved' ? findApproved(G, n, push ? { remote, push } : null) : null;
+  const evidence = label === 'approved' && !priorSha ? branchNote(root, env, m, { push, remote }) : null;
+  if (label === 'approved' && !priorSha && (evidence === null || !evidenceOk(m, evidence))) {
     comment(root, env, n, 'This issue cannot be approved automatically: the change branch is missing or does not hold the change described here. Nothing was changed.');
     editLabels(root, env, issue, { remove: [label] });
     return { status: 'bad-issue' };
   }
   const by = actorName(settings, m.department, sender);
-  const G = (args) => git(root, args, env);
   const logIt = (verb) => logLine({ date: today, issue: n, verb, by, note: m.note });
   ensureLabels(root, env, [WINDOW_LABEL]);
 
@@ -140,6 +143,10 @@ export function handleApproval(root, { issue: n, label, sender, push = false, re
   }
 
   const r = publish(root, { push, remote, env, guard }, ({ root: r }) => {
+    // A re-run after a half-finished approval: the change and its log commit are already on the
+    // default branch, so only the issue steps are left.
+    const done = findApproved(G, n);
+    if (done) return { abort: true, status: 'already-applied', sha: done };
     const path = join(r, m.note);
     let next = null;
     let reason = null;
@@ -179,6 +186,24 @@ export function handleApproval(root, { issue: n, label, sender, push = false, re
   retry(() => editLabels(root, env, issue, { add: [WINDOW_LABEL], remove: ['pending-approval'] }));
   retry(() => closeIssue(root, env, n, 'completed'));
   return { status: 'applied', sha: r.sha };
+}
+
+/** The sha of this issue's change when its log commit is already on the default branch. */
+function findApproved(G, n, fetchFrom = null) {
+  let ref = 'HEAD';
+  if (fetchFrom) {
+    try {
+      const b = G(['symbolic-ref', '--short', 'HEAD']);
+      G(['fetch', '-q', fetchFrom.remote, `+refs/heads/${b}:refs/remotes/${fetchFrom.remote}/${b}`]);
+      ref = `${fetchFrom.remote}/${b}`;
+    } catch { /* fall back to the local branch */ }
+  }
+  const re = new RegExp(`^brain: log approval of issue #${n} \\(change commit ([0-9a-f]{40})\\)$`);
+  for (const line of G(['log', '--format=%s', ref]).split('\n')) {
+    const m = re.exec(line);
+    if (m) return m[1];
+  }
+  return null;
 }
 
 function fail(root, env, n, issue, label, r) {

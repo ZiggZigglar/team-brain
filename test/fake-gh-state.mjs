@@ -39,7 +39,8 @@ if (cmd === 'issue' && sub === 'create') {
   for (const l of all('--add-label')) if (!names(i).includes(l)) i.labels.push({ name: l });
 } else if (cmd === 'api') {
   const m = /issues\\/(\\d+)\\/events/.exec(argv.join(' '));
-  out = JSON.stringify((st.events && st.events[m[1]]) || []) + '\\n';
+  const ev = (st.events && st.events[m[1]]) || [];
+  out = JSON.stringify(argv.includes('--slurp') ? [ev] : ev) + '\\n';
 } else if (cmd === 'label') {
   // nothing to do
 } else { console.error('fake gh: unsupported ' + argv.join(' ')); process.exit(1); }

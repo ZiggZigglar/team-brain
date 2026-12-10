@@ -73,6 +73,9 @@ export function marker(kind, fields) {
   return [`<!-- team-brain-${kind}`, ...lines, '-->'].join('\n');
 }
 
+/** `github-actions[bot]` and `github-actions` are the same account. */
+const stripBot = (login) => String(login ?? '').replace(/\[bot\]$/, '');
+
 /**
  * All blocks of one kind in a list of comments, oldest first: [{ fields, createdAt }].
  * Only comments written by the workflow's own login (`trusted`, config approvals.botLogin,
@@ -82,7 +85,8 @@ export function readMarkers(comments, kind, trusted = DEFAULT_BOT_LOGIN) {
   const open = `<!-- team-brain-${kind}\n`;
   const out = [];
   for (const c of comments) {
-    if ((typeof c.author === 'string' ? c.author : c.author?.login) !== trusted) continue;
+    const who = typeof c.author === 'string' ? c.author : c.author?.login;
+    if (stripBot(who) !== stripBot(trusted)) continue;
     const start = c.body.indexOf(open);
     if (start === -1) continue;
     const end = c.body.indexOf('-->', start);
@@ -162,12 +166,13 @@ export function retry(fn, tries = 3) {
 }
 
 /**
- * Who added the latest `label` on an issue (from the issue events). Returns a login or null.
- * Uses `gh api`, which fills {owner} and {repo} from the checkout.
+ * Who added the latest `label` on an issue, and when (from the issue events).
+ * Returns { login, at } or null. `gh api --paginate --slurp` (gh 2.48 or newer) wraps the
+ * pages in one array.
  */
 export function labelActor(root, env, n, label) {
-  const out = run('gh', ['api', '--paginate', `repos/{owner}/{repo}/issues/${n}/events`], { cwd: root, env });
-  const events = JSON.parse((out || '[]').replace(/\]\s*\[/g, ','));
+  const out = run('gh', ['api', '--paginate', '--slurp', `repos/{owner}/{repo}/issues/${n}/events`], { cwd: root, env });
+  const events = JSON.parse(out || '[]').flat();
   const hit = events.filter((e) => e.event === 'labeled' && e.label?.name === label).at(-1);
-  return hit?.actor?.login ?? null;
+  return hit?.actor?.login ? { login: hit.actor.login, at: hit.created_at ?? null } : null;
 }

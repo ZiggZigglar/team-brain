@@ -223,3 +223,33 @@ test('a failed comment after the push is retried', () => {
   assert.equal(fx.gh.issue(PENDING).state, 'CLOSED');
   assert.match(fx.gh.issue(PENDING).comments.at(-1).body, /team-brain-applied/);
 });
+
+const count = (text, part) => text.split(part).length - 1;
+
+test('a re-run after a half-finished approval (pushed, comments failed) finishes without duplicating an add', () => {
+  const fx = setup();
+  fx.gh.failOn('issue comment');
+  assert.throws(() => run(fx, PENDING, 'approved'));
+  assert.ok(fx.showOrigin('departments/finance/billing.md').includes(BILL_NEW), 'the change did land');
+  assert.equal(fx.gh.issue(PENDING).state, 'OPEN');
+  fx.gh.failOn();
+  const r = handleApproval(fx.root, { issue: PENDING, label: 'approved', sender: BOT, ...opts(fx) });
+  assert.equal(r.status, 'applied');
+  assert.equal(count(fx.showOrigin('departments/finance/billing.md'), BILL_NEW), 1);
+  assert.equal(count(g(fx.root, 'log', '--format=%s'), 'brain: log approval of issue #2'), 1, 'one log commit only');
+  assert.equal(fx.gh.issue(PENDING).state, 'CLOSED');
+  assert.equal(fx.gh.issue(PENDING).closeReason, 'completed');
+  assert.match(fx.gh.issue(PENDING).comments.at(-1).body, new RegExp(`sha: ${r.sha}`));
+});
+
+test('the same re-run does not mark an applied supersede as skipped', () => {
+  const sup = { id: 'p8', type: 'supersede', department: 'finance', note: 'departments/finance/billing.md', target: BILL, line: BILL_NEW, reason: 'Newer rule.', conflict: false, unsure: false, sources: ['ana1'] };
+  const fx = setup({ proposals: { night: NIGHT, proposals: [sup] } });
+  fx.gh.failOn('issue comment');
+  assert.throws(() => run(fx, 1, 'approved'));
+  fx.gh.failOn();
+  const r = handleApproval(fx.root, { issue: 1, label: 'approved', sender: BOT, ...opts(fx) });
+  assert.equal(r.status, 'applied');
+  assert.ok(!get(fx.root, 'departments/finance/log/2026-12.md').includes('skipped'));
+  assert.equal(fx.gh.issue(1).closeReason, 'completed');
+});

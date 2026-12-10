@@ -147,3 +147,34 @@ test('a revert that conflicts with later edits is left alone and explained', () 
   assert.equal(g(fx.root, 'status', '--porcelain'), '');
   assert.match(fx.gh.issue(2).comments.at(-1).body, /could not be undone automatically/);
 });
+
+test('an undo that was pushed but whose comments failed is finished on re-run, not reverted twice', () => {
+  const fx = setup();
+  approveWaiting(fx);
+  fx.gh.failOn('issue comment');
+  assert.throws(() => undo(fx, 2));
+  assert.ok(!fx.showOrigin('departments/finance/billing.md').includes(BILL_NEW), 'the revert did land');
+  fx.gh.failOn();
+  const r = handleUndo(fx.root, { issue: 2, sender: BOT, ...opts(fx) });
+  assert.equal(r.status, 'undone');
+  assert.equal(g(fx.root, 'log', '--format=%s').split('\n').filter((l) => l.startsWith('Undo issue #2')).length, 1);
+  assert.deepEqual(fx.gh.labels(2), ['approved', 'dept:finance']);
+  assert.equal(readMarkers(fx.gh.issue(2).comments, 'reverted').length, 1);
+  assert.equal(fx.headOf('main'), g(fx.root, 'rev-parse', 'HEAD'));
+});
+
+test('post-push comment failures during undo are retried', () => {
+  const fx = setup();
+  approveWaiting(fx);
+  fx.gh.failOnce('issue comment');
+  assert.equal(undo(fx, 2).status, 'undone');
+  assert.equal(readMarkers(fx.gh.issue(2).comments, 'reverted').length, 1);
+});
+
+test('readMarkers: the bot login matches with or without [bot] on either side', () => {
+  const c = (login) => [{ body: '<!-- team-brain-applied\nsha: x\n-->', createdAt: 't', author: login }];
+  assert.equal(readMarkers(c('github-actions[bot]'), 'applied', 'github-actions').length, 1);
+  assert.equal(readMarkers(c('github-actions'), 'applied', 'github-actions[bot]').length, 1);
+  assert.equal(readMarkers(c('my-app'), 'applied', 'my-app[bot]').length, 1);
+  assert.equal(readMarkers(c('mallory-x'), 'applied', 'github-actions').length, 0);
+});

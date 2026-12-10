@@ -25,7 +25,7 @@ import { git } from './lib/git.mjs';
 import { commitLog } from './approval.mjs';
 import {
   viewIssue, editLabels, comment, closeIssue, marker, readMarkers, authorize, refusalText, actorName,
-  logLine, isoNoMs, BRANCH_RE, SHA_RE, WINDOW_LABEL,
+  logLine, isoNoMs, BRANCH_RE, SHA_RE, WINDOW_LABEL, retry,
 } from './lib/approvals.mjs';
 
 const DAY = 86400000;
@@ -109,6 +109,10 @@ export function handleUndo(root, { issue: n, sender, push = false, remote = 'ori
   const by = actorName(settings, m.department, sender);
   const G = (args) => git(root, args, env);
   const r = publish(root, { push, remote, env, guard, skipGuard: true }, ({ root: r }) => {
+    // A re-run after a half-finished undo: the revert is already on the default branch.
+    const prior = G(['log', '--format=%H%x09%s']).split('\n').map((l) => l.split('\t'))
+      .find(([, subj]) => subj === `Undo issue #${n}: revert ${found.sha.slice(0, 12)} (team-brain: undo of issue #${n})`);
+    if (prior) return { abort: true, status: 'undone', sha: prior[0] };
     try {
       G(['revert', '--no-commit', ...(found.merge ? ['-m', '1'] : []), found.sha]);
     } catch {
@@ -124,9 +128,9 @@ export function handleUndo(root, { issue: n, sender, push = false, remote = 'ori
     editLabels(root, env, issue, { remove: ['undo'] });
     return { status: 'revert-conflict' };
   }
-  comment(root, env, n, `${marker('reverted', { of: found.sha, sha: r.sha, at: isoNoMs(now) })}\nUndone. The change was reverted on the default branch (${today}).`);
-  editLabels(root, env, issue, { remove: ['undo', WINDOW_LABEL] });
-  if (issue.open) closeIssue(root, env, n, 'not planned');
+  retry(() => comment(root, env, n, `${marker('reverted', { of: found.sha, sha: r.sha, at: isoNoMs(now) })}\nUndone. The change was reverted on the default branch (${today}).`));
+  retry(() => editLabels(root, env, issue, { remove: ['undo', WINDOW_LABEL] }));
+  if (issue.open) retry(() => closeIssue(root, env, n, 'not planned'));
   return { status: 'undone', sha: r.sha };
 }
 

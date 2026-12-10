@@ -120,7 +120,9 @@ GitHub keeps only one running and one waiting run per concurrency group, so `app
 one queue per issue (labels on different issues never push each other out). A run can still fail.
 The daily sweep re-processes every open issue that still carries `approved` or `rejected`, and
 every issue that still carries `undo`. It reads who added the label from the issue events, so a
-label added by a stranger is still refused. A finished issue is closed (or loses the label), so
+label added by a stranger is still refused. Labels younger than 60 minutes are left to the live run,
+and a re-run after a half-finished approval or undo finishes the issue steps instead of repeating
+the change (the sweep needs `gh` 2.48 or newer, which the GitHub runners have). A finished issue is closed (or loses the label), so
 nothing is done twice. This only works once `approvals.serviceAccount` is set.
 
 ## Which clocks the repo uses
