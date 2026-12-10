@@ -560,3 +560,11 @@ test('dry run says "would commit" only when something would change', () => {
   const r2 = w.setup({}, ['--dry-run']);
   assert.match(r2.out, /would commit in .*brain: /);
 });
+
+test('setup pre-creates the labels the Power Automate flows use, with descriptions', () => {
+  for (const name of ['approval-sent', 'undo-asked']) {
+    const l = LABELS.find((x) => x.name === name);
+    assert.ok(l, name);
+    assert.ok(l.description.length > 10 && /^[0-9A-F]{6}$/.test(l.color), name);
+  }
+});
