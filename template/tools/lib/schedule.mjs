@@ -25,16 +25,31 @@ export const localHour = (timezone, now = new Date()) => partsIn(timezone, now).
 /** True when it is `hour` o'clock (any minute) in the timezone. */
 export const isEditorHour = (timezone, now = new Date(), hour = 2) => localHour(timezone, now) === hour;
 
+/** The local day of the week in a timezone: 0 is Sunday, 1 is Monday. */
+export function localWeekday(timezone, now = new Date()) {
+  const p = partsIn(timezone, now);
+  return new Date(Date.UTC(p.y, p.mo - 1, p.d)).getUTCDay();
+}
+
+/** True when the local hour is `hour` and, when `weekday` is given, the local day matches. */
+export function isLocalTime(timezone, now = new Date(), { hour, weekday } = {}) {
+  if (localHour(timezone, now) !== hour) return false;
+  return weekday === undefined || localWeekday(timezone, now) === weekday;
+}
+
 /**
  * Cron lines (UTC) for `hour:minute` local time in winter and summer of `year`.
- * One line when the zone has no daylight time.
+ * One line when the zone has no daylight time. With `weekday` (0 Sunday to 6 Saturday, local)
+ * the day-of-week field follows the local day, which can differ from the UTC day.
  */
-export function cronFor(timezone, year = new Date().getUTCFullYear(), hour = 2, minute = 5) {
+export function cronFor(timezone, year = new Date().getUTCFullYear(), hour = 2, minute = 5, { weekday } = {}) {
   const lines = new Set();
   for (const month of [0, 6]) {
     const off = utcOffsetMinutes(timezone, new Date(Date.UTC(year, month, 15, 12)));
-    const m = (((hour * 60 + minute - off) % 1440) + 1440) % 1440;
-    lines.add(`${m % 60} ${Math.floor(m / 60)} * * *`);
+    const total = hour * 60 + minute - off;
+    const m = ((total % 1440) + 1440) % 1440;
+    const dow = weekday === undefined ? '*' : (((weekday + Math.floor(total / 1440)) % 7) + 7) % 7;
+    lines.add(`${m % 60} ${Math.floor(m / 60)} * * ${dow}`);
   }
   return [...lines].sort((a, b) => Number(a.split(' ')[1]) - Number(b.split(' ')[1]) || Number(a.split(' ')[0]) - Number(b.split(' ')[0]));
 }

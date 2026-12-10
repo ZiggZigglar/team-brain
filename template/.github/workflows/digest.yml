@@ -1,0 +1,60 @@
+# team-brain weekly digest: Monday 8 AM company time. Builds the digest from the real git
+# history of the default branch, the GitHub issues and the editor's run records (no AI), writes
+# the full version to the job summary and posts the Teams card (cards/digest.json) to the
+# webhook in the TEAMS_WEBHOOK_URL secret. Without the secret it only writes the summary.
+#
+# Placeholder that setup (scripts/setup.mjs) fills in. The marker sits at the end of the cron
+# line and setup replaces that line:
+#
+#   # TEAM-BRAIN:CRON-DIGEST   The cron lines. GitHub cron is UTC only, so setup writes the one
+#                              or two UTC times that can be Monday 8:05 AM local (standard and
+#                              daylight time; the day-of-week field follows the local day, see
+#                              tools/lib/schedule.mjs cronFor with weekday: 1). The gate step
+#                              skips the run that is not Monday 8 AM local. The template
+#                              default is Monday 08:05 UTC.
+#
+# Same two-cron plus local-hour check pattern as the nightly editor. Nothing is pushed.
+name: Weekly digest
+
+on:
+  schedule:
+    - cron: '5 8 * * 1' # TEAM-BRAIN:CRON-DIGEST
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: read
+
+concurrency:
+  group: team-brain-digest
+  cancel-in-progress: false
+
+jobs:
+  digest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the default branch with its full history
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Only run Monday 8 AM company time (manual runs always go)
+        id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+        run: node tools/digest.mjs gate --event "$EVENT"
+
+      - name: Build the digest and post it to Teams
+        if: steps.gate.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TEAMS_WEBHOOK_URL: ${{ secrets.TEAMS_WEBHOOK_URL }}
+        run: node tools/digest.mjs

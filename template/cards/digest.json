@@ -4,15 +4,19 @@
   "version": "1.4",
   "body": [
     { "type": "TextBlock", "text": "${company} brain: week of ${week}", "weight": "Bolder", "size": "Medium", "wrap": true },
+    { "type": "TextBlock", "text": "Changed this week: ${changesSummary}", "wrap": true },
     {
       "type": "FactSet",
       "facts": [
         { "title": "Waiting for a champion", "value": "${pendingCount}" },
-        { "title": "Waiting over 3 days", "value": "${overdueCount}" },
+        { "title": "Waiting over ${pendingFlagDays} days", "value": "${overdueCount}" },
         { "title": "Timed out", "value": "${timedOutCount}" },
-        { "title": "Stale facts", "value": "${staleCount}" }
+        { "title": "Stale facts", "value": "${staleCount}" },
+        { "title": "Refused or quarantined", "value": "${refusedCount}" }
       ]
-    }
+    },
+    { "type": "TextBlock", "text": "Stale notes: ${staleSummary}", "isSubtle": true, "wrap": true },
+    { "type": "TextBlock", "text": "Refused or quarantined items (ids and rules only): ${refusedIds}", "isSubtle": true, "wrap": true }
   ],
   "actions": [
     { "type": "Action.OpenUrl", "title": "Open the issues", "url": "${repoUrl}" }

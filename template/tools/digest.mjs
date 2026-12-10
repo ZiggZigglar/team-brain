@@ -1,0 +1,226 @@
+#!/usr/bin/env node
+// Weekly digest for the admin, Monday 8 AM company time (no AI). Everything is counted from
+// real data, never from model text:
+//   - changes per department: the git diff of departments/<d> (and company/) over the last
+//     7 days, counted with diffCounts (facts added, replaced, marked stale, archived)
+//   - approvals: open `pending-approval` issues from gh, those waiting more than
+//     thresholds.pendingFlagDays (3), and open `timed-out` issues
+//   - stale facts: counted in the current notes (the [stale] marker, or older than staleDays)
+//   - refused and quarantined items: ids and rule names from the editor's run records
+//     (.editor/runs/<night>.json) of the week, so an admin can spot an editor that refuses too much
+// and posted to Teams as cards/digest.json.
+//
+// Usage: node digest.mjs [--root .] [--dry-run] [--now <iso>] [--today D] [--repo-url <https url>]
+//          [--summary-file <path>]
+//        node digest.mjs gate --event <name> [--now <iso>]    step output run=true on Monday 8 AM
+//                                                             company time (manual runs always go)
+// The webhook is the TEAMS_WEBHOOK_URL environment variable (a GitHub secret); without it the
+// digest is still built (and written to the job summary) and the post is skipped with a log line.
+import { readFileSync, readdirSync, existsSync, appendFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { git, run, diffCounts } from './lib/git.mjs';
+import { listNoteFiles, listDepartments } from './lib/notes.mjs';
+import { parseLine, isStale } from './lib/lines.mjs';
+import { addDays, isIsoDate } from './lib/dates.mjs';
+import { loadSettings, resolveToday, parseArgs } from './lib/settings.mjs';
+import { CONFIG_PATH } from './lib/config.mjs';
+import { listIssues } from './lib/approvals.mjs';
+import { SAFE_ID } from './lib/proposals.mjs';
+import { fillCard, postCard } from './lib/cards.mjs';
+import { isLocalTime } from './lib/schedule.mjs';
+import { setOutput } from './lib/output.mjs';
+
+const DAY = 86400000;
+const RULE = /^[a-z0-9][a-z0-9-]{0,40}$/;
+const NOT_NOTES = /(^|\/)(INDEX|RULES|README)\.md$|\/log\//;
+const WINDOW_DAYS = 7;
+
+function companyName(root) {
+  try {
+    const c = JSON.parse(readFileSync(join(root, CONFIG_PATH), 'utf8'))?.company;
+    return typeof c === 'string' && c.trim() ? c.trim() : 'The company';
+  } catch { return 'The company'; }
+}
+
+function weekChanges(root, from, scopes, env) {
+  const before = git(root, ['rev-list', '-1', `--before=${from}T00:00:00Z`, 'HEAD'], env);
+  // No commit before the window (a young repo): compare with the empty tree, so everything counts.
+  const left = before || run('git', ['mktree'], { cwd: root, env, input: '' });
+  const out = {};
+  for (const scope of scopes) {
+    const path = scope === 'company' ? 'company' : `departments/${scope}`;
+    const diff = git(root, ['diff', '--no-renames', '--unified=0', left, 'HEAD', '--', path], env);
+    const names = git(root, ['diff', '--no-renames', '--name-only', left, 'HEAD', '--', path], env).split('\n').filter((n) => n.endsWith('.md') && !NOT_NOTES.test(n));
+    const commits = Number(git(root, before ? ['rev-list', '--count', `${before}..HEAD`, '--', path] : ['rev-list', '--count', 'HEAD', '--', path], env));
+    const c = diffCounts(diff);
+    out[scope] = { added: c.added, superseded: c.superseded, staleMarked: c.staleMarked, archived: c.archived, commits, notes: names };
+  }
+  return out;
+}
+
+const deptOf = (issue) => issue.labels.find((l) => l.startsWith('dept:'))?.slice(5) ?? '';
+
+function approvals(root, env, now, flagDays) {
+  const pending = listIssues(root, env, { state: 'open', label: 'pending-approval' });
+  const timedOut = listIssues(root, env, { state: 'open', label: 'timed-out' });
+  const age = (i) => now.getTime() - new Date(i.createdAt).getTime();
+  const row = (i) => ({ number: i.number, department: deptOf(i), days: Math.floor(age(i) / DAY) });
+  return {
+    pendingCount: pending.length,
+    flagDays,
+    overdue: pending.filter((i) => age(i) > flagDays * DAY).map(row).sort((a, b) => a.number - b.number),
+    timedOut: timedOut.map(row).sort((a, b) => a.number - b.number),
+  };
+}
+
+function staleFacts(root, today, staleDays) {
+  const facts = [];
+  for (const path of listNoteFiles(root)) {
+    for (const line of readFileSync(join(root, path), 'utf8').split(/\r?\n/)) {
+      const p = parseLine(line);
+      if (p && p.kind === 'fact' && (p.stale || isStale(p, today, staleDays))) facts.push({ path, date: p.date, author: p.author, text: p.text });
+    }
+  }
+  const per = new Map();
+  for (const f of facts) per.set(f.path, (per.get(f.path) ?? 0) + 1);
+  const notes = [...per].map(([path, count]) => ({ path, count })).sort((a, b) => b.count - a.count || (a.path < b.path ? -1 : 1));
+  return { count: facts.length, notes, facts };
+}
+
+function refusedItems(root, from, today) {
+  const dir = join(root, '.editor', 'runs');
+  const items = [];
+  let count = 0;
+  if (!existsSync(dir)) return { count, items };
+  for (const f of readdirSync(dir).filter((n) => /^\d{4}-\d{2}-\d{2}\.json$/.test(n)).sort()) {
+    const night = f.slice(0, 10);
+    if (!isIsoDate(night) || night < from || night > today) continue;
+    let rec;
+    try { rec = JSON.parse(readFileSync(join(dir, f), 'utf8')); } catch { continue; }
+    for (const e of [...(Array.isArray(rec?.refused) ? rec.refused : []), ...(Array.isArray(rec?.quarantined) ? rec.quarantined : [])]) {
+      count++;
+      if (typeof e?.id !== 'string' || !SAFE_ID.test(e.id)) continue;
+      const rules = (Array.isArray(e.rules) ? e.rules : []).filter((r) => typeof r === 'string' && RULE.test(r));
+      items.push({ night, id: e.id, rules: rules.length ? rules : ['unknown'] });
+    }
+  }
+  return { count, items };
+}
+
+/** Everything the digest says, as plain data. */
+export function buildDigest(root, { env, now = new Date(), today } = {}) {
+  const settings = loadSettings(root);
+  today ??= resolveToday(undefined, settings.timezone, now);
+  const from = addDays(today, -WINDOW_DAYS);
+  const depts = [...new Set([...listDepartments(root), ...settings.departments.map((d) => d?.name).filter((n) => typeof n === 'string')])].sort();
+  const changes = weekChanges(root, from, [...depts, 'company'], env);
+  return {
+    company: companyName(root), today, from,
+    changes,
+    approvals: approvals(root, env, now, settings.thresholds.pendingFlagDays),
+    stale: staleFacts(root, today, settings.thresholds.staleDays),
+    refused: refusedItems(root, from, today),
+  };
+}
+
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+function changeLine(c) {
+  const parts = [];
+  if (c.added) parts.push(`${c.added} added`);
+  if (c.superseded) parts.push(`${c.superseded} replaced`);
+  if (c.staleMarked) parts.push(`${c.staleMarked} marked stale`);
+  if (c.archived) parts.push(`${c.archived} archived`);
+  return parts.join(', ');
+}
+
+const short = (p) => p.replace(/^departments\//, '');
+
+/** The filled digest card. `repoUrl` is the https address the button opens. */
+export function digestCard(d, { repoUrl }) {
+  const changed = Object.entries(d.changes).map(([scope, c]) => [scope, changeLine(c)]).filter(([, l]) => l);
+  return fillCard('digest', {
+    company: d.company, week: d.today,
+    pendingCount: d.approvals.pendingCount, overdueCount: d.approvals.overdue.length, pendingFlagDays: d.approvals.flagDays,
+    timedOutCount: d.approvals.timedOut.length, staleCount: d.stale.count, refusedCount: d.refused.count,
+    changesSummary: changed.length ? changed.map(([s, l]) => `${s}: ${l}`).join('; ') : 'no changes',
+    staleSummary: d.stale.notes.length ? d.stale.notes.map((n) => `${short(n.path)} (${n.count})`).join(', ') : 'none',
+    refusedIds: d.refused.items,
+    repoUrl,
+  });
+}
+
+/** A fuller version for the job summary (note paths, issue numbers, ids and rule names; no refused text). */
+export function digestMarkdown(d) {
+  const L = [`# Weekly digest: ${d.company}, week of ${d.today}`, '', `Window: ${d.from} to ${d.today}.`, '', '## Changes this week'];
+  const changed = Object.entries(d.changes).filter(([, c]) => changeLine(c));
+  if (!changed.length) L.push('- No changes this week.');
+  for (const [scope, c] of changed) L.push(`- ${scope}: ${changeLine(c)} (${plural(c.commits, 'commit')}; ${c.notes.map((n) => n.split('/').at(-1)).join(', ') || 'no notes'})`);
+  const a = d.approvals;
+  const overdue = a.overdue.map((i) => `#${i.number} (${i.department || 'no department'}, ${plural(i.days, 'day')}${a.timedOut.some((t) => t.number === i.number) ? ', timed out' : ''})`);
+  L.push('', '## Approvals', `- Waiting for a champion: ${a.pendingCount}`, `- Waiting over ${a.flagDays} days: ${a.overdue.length}${overdue.length ? `: ${overdue.join(', ')}` : ''}`,
+    `- Timed out: ${a.timedOut.length}${a.timedOut.length ? `: ${a.timedOut.map((i) => `#${i.number} (${i.department || 'no department'})`).join(', ')}` : ''}`);
+  L.push('', `## Stale facts (${d.stale.count})`);
+  if (!d.stale.count) L.push('- None.');
+  for (const f of d.stale.facts) L.push(`- ${f.path}: ${f.date} (${f.author}): ${f.text.length > 80 ? `${f.text.slice(0, 77)}...` : f.text}`);
+  L.push('', `## Refused or quarantined (${d.refused.count})`);
+  if (!d.refused.count) L.push('- None.');
+  for (const i of d.refused.items) L.push(`- ${i.night} ${i.id}: ${i.rules.join(', ')}`);
+  if (d.refused.count > d.refused.items.length) L.push(`- ${d.refused.count - d.refused.items.length} more entries had no usable id.`);
+  return `${L.join('\n')}\n`;
+}
+
+function defaultRepoUrl(env) {
+  const server = env.GITHUB_SERVER_URL, repo = env.GITHUB_REPOSITORY;
+  return server && repo ? `${server.replace(/\/+$/, '')}/${repo}/issues` : null;
+}
+
+/**
+ * Build the digest, write the job summary, and post the card.
+ * @returns {{ digest: object, card: object, posted: boolean }}
+ */
+export async function runDigest(root, { env = process.env, now = new Date(), today, webhookUrl, repoUrl, fetch, log = (l) => process.stdout.write(`${l}\n`), dryRun = false, summaryFile } = {}) {
+  const digest = buildDigest(root, { env, now, today });
+  const url = repoUrl ?? defaultRepoUrl(env);
+  if (!url) throw new Error('No repository address for the card button: set GITHUB_REPOSITORY (and GITHUB_SERVER_URL) or pass --repo-url.');
+  const card = digestCard(digest, { repoUrl: url });
+  const md = digestMarkdown(digest);
+  if (summaryFile) appendFileSync(summaryFile, `${md}\n`);
+  if (dryRun) {
+    log(JSON.stringify(card, null, 2));
+    log(md);
+    return { digest, card, posted: false };
+  }
+  if (!webhookUrl) {
+    log('TEAMS_WEBHOOK_URL is not set; the digest was not posted to Teams (see the job summary).');
+    return { digest, card, posted: false };
+  }
+  await postCard(webhookUrl, card, { fetch });
+  log(`Digest for the week of ${digest.today} posted to Teams.`);
+  return { digest, card, posted: true };
+}
+
+async function main(argv) {
+  const { positional, flags } = parseArgs(argv, ['root', 'event', 'now', 'today', 'repo-url', 'summary-file']);
+  const root = typeof flags.root === 'string' ? flags.root : '.';
+  const now = typeof flags.now === 'string' ? new Date(flags.now) : new Date();
+  const settings = loadSettings(root);
+  if (positional[0] === 'gate') {
+    const go = flags.event === 'workflow_dispatch' || isLocalTime(settings.timezone, now, { hour: 8, weekday: 1 });
+    setOutput({ run: go });
+    process.stdout.write(go ? `Building the weekly digest for ${resolveToday(undefined, settings.timezone, now)}.\n` : `Not Monday 8 AM in ${settings.timezone}; skipping.\n`);
+    return 0;
+  }
+  await runDigest(root, {
+    now, today: typeof flags.today === 'string' ? flags.today : undefined,
+    webhookUrl: process.env.TEAMS_WEBHOOK_URL, repoUrl: typeof flags['repo-url'] === 'string' ? flags['repo-url'] : undefined,
+    dryRun: flags['dry-run'] === true,
+    summaryFile: typeof flags['summary-file'] === 'string' ? flags['summary-file'] : process.env.GITHUB_STEP_SUMMARY,
+  });
+  return 0;
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  main(process.argv.slice(2)).then((c) => { process.exitCode = c; }, (e) => { process.stderr.write(`${e.message}\n`); process.exitCode = 1; });
+}

@@ -15,6 +15,7 @@ const CARDS_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'car
 const PLACEHOLDER = /\$\{([A-Za-z][A-Za-z0-9]*)\}/g;
 const RULE = /^[a-z0-9][a-z0-9-]{0,40}$/;
 const MAX_TEXT = 200;
+const MAX_LIST = 25;
 
 function template(name, dir = CARDS_DIR) {
   if (!CARD_NAMES.includes(name)) throw new Error(`Unknown card "${String(name).slice(0, 40)}"`);
@@ -58,6 +59,18 @@ function checked(field, value) {
   if (field === 'itemId') {
     if (typeof value !== 'string' || !SAFE_ID.test(value)) bad();
     return value;
+  }
+  if (field === 'items' || field === 'refusedIds') {
+    // [{ id, rules: [...] }]: only ids and rule names, never item text.
+    if (!Array.isArray(value) || (field === 'items' && value.length === 0)) bad();
+    const one = (e) => {
+      const rules = e?.rules;
+      if (typeof e?.id !== 'string' || !SAFE_ID.test(e.id) || !Array.isArray(rules) || !rules.length || !rules.every((r) => typeof r === 'string' && RULE.test(r))) bad();
+      return `${e.id} (${rules.join(', ')})`;
+    };
+    const shown = value.slice(0, MAX_LIST).map(one);
+    if (value.length > MAX_LIST) shown.push(`+${value.length - MAX_LIST} more`);
+    return shown.length ? shown.join('; ') : 'none';
   }
   if (field === 'rules') {
     const list = Array.isArray(value) ? value : String(value).split(/[,\s]+/).filter(Boolean);

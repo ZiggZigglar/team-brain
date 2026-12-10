@@ -3,15 +3,15 @@
   "type": "AdaptiveCard",
   "version": "1.4",
   "body": [
-    { "type": "TextBlock", "text": "An inbox item was refused", "weight": "Bolder", "size": "Medium", "wrap": true },
+    { "type": "TextBlock", "text": "Inbox items were refused", "weight": "Bolder", "size": "Medium", "wrap": true },
     {
       "type": "FactSet",
       "facts": [
         { "title": "Night", "value": "${night}" },
-        { "title": "Item id", "value": "${itemId}" },
-        { "title": "Rules", "value": "${rules}" }
+        { "title": "Items", "value": "${itemCount}" }
       ]
     },
+    { "type": "TextBlock", "text": "Item ids and the rules that refused them: ${items}", "wrap": true },
     { "type": "TextBlock", "text": "The item text is never shown here. Ask the person who sent it to resubmit without the sensitive part.", "isSubtle": true, "wrap": true }
   ],
   "actions": [

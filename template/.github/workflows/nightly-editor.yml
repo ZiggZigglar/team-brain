@@ -16,6 +16,9 @@
 #                             claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 #                             or use_bedrock: "true" / use_vertex: "true".
 #
+# Teams notices (optional): secret TEAMS_WEBHOOK_URL, used only by the notify step after the push
+# (tools/notify.mjs); without it that step logs one line and does nothing.
+#
 # Other settings: repository variable TEAM_BRAIN_INBOX_REPO (owner/name of the private
 # inbox repo) and secret TEAM_BRAIN_INBOX_TOKEN (a token that can read and push to it).
 #
@@ -141,6 +144,15 @@ jobs:
           echo "::add-mask::$header"
           export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="$header"
           git push origin "HEAD:${{ github.event.repository.default_branch }}"
+
+      - name: Post Teams notices (refused items to the admin, merged changes to each champion)
+        if: steps.gate.outputs.run == 'true' && !cancelled() && steps.post.outcome == 'success'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TEAMS_WEBHOOK_URL: ${{ secrets.TEAMS_WEBHOOK_URL }}
+          NIGHT: ${{ steps.cfg.outputs.night }}
+        run: node tools/notify.mjs --night "$NIGHT"
 
       - name: Remove processed items from the inbox repo
         if: steps.gate.outputs.run == 'true' && !cancelled() && steps.post.outcome == 'success'
