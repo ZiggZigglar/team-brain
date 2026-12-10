@@ -8,7 +8,7 @@ import { DEFAULT_BOT_LOGIN } from './config.mjs';
 
 export const WINDOW_LABEL = 'undo-window';
 export const TIMED_OUT_LABEL = 'timed-out';
-export const BRANCH_RE = /^brain\/\d{4}-\d{2}-\d{2}\/[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+export const BRANCH_RE = /^brain\/\d{4}-\d{2}-\d{2}\/[A-Za-z0-9][A-Za-z0-9_-]{0,71}$/;
 export const SHA_RE = /^[0-9a-f]{40}$/;
 const LABEL_INFO = {
   [WINDOW_LABEL]: ['C5DEF5', 'Merged; the champion can still undo this'],

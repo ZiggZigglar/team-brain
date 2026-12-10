@@ -157,8 +157,13 @@ test('CLI: gate runs Monday 8 AM company time (manual runs always go); --dry-run
   const gate = (extra) => spawnSync(process.execPath, [CLI, 'gate', '--root', root, ...extra], { env, encoding: 'utf8' });
   assert.match(gate(['--event', 'workflow_dispatch']).stdout, /Building/); // config timezone is UTC
   assert.match(gate(['--event', 'schedule', '--now', '2026-12-07T08:10:00Z']).stdout, /Building/);
-  assert.match(gate(['--event', 'schedule', '--now', '2026-12-08T08:10:00Z']).stdout, /Not Monday 8 AM/);
-  assert.match(gate(['--event', 'schedule', '--now', '2026-12-07T09:10:00Z']).stdout, /Not Monday 8 AM/);
+  assert.match(gate(['--event', 'schedule', '--now', '2026-12-08T08:10:00Z']).stdout, /Not Monday 8 or 9 AM/);
+  assert.match(gate(['--event', 'schedule', '--now', '2026-12-07T09:10:00Z']).stdout, /Building/, 'a late cron at 9 AM still goes');
+  assert.match(gate(['--event', 'schedule', '--now', '2026-12-07T10:10:00Z']).stdout, /Not Monday 8 or 9 AM/);
+  // Once this week's digest marker exists, the second cron (or a late one) is skipped.
+  put(root, '.editor/digests/2026-12-07.json', '{}');
+  assert.match(gate(['--event', 'schedule', '--now', '2026-12-07T09:10:00Z']).stdout, /already/);
+  assert.match(gate(['--event', 'workflow_dispatch', '--now', '2026-12-07T09:10:00Z']).stdout, /Building/);
   const dry = spawnSync(process.execPath, [CLI, '--root', root, '--dry-run', '--now', '2026-12-07T14:00:00Z'], { env, encoding: 'utf8' });
   assert.equal(dry.status, 0, dry.stderr);
   assert.match(dry.stdout, /"type": "AdaptiveCard"/);
@@ -186,4 +191,32 @@ test('the window start follows the company timezone (Monday 8 AM Chicago is 14:0
   // 12:00Z on the 30th is before 14:00Z, so both November 30 commits belong to the previous digest.
   const d = buildDigest(root, { env: gh.env, now: new Date('2026-12-07T14:03:00Z') });
   assert.equal(d.changes.company.added, 1, 'only the December holiday');
+});
+
+test('CLI --mark writes and commits this week\'s digest marker (dates only)', () => {
+  const { root, gh } = makeDigestRepo();
+  const env = { ...gh.env, GITHUB_REPOSITORY: 'bluebird/brain', GITHUB_SERVER_URL: 'https://github.example' };
+  delete env.TEAMS_WEBHOOK_URL;
+  const r = spawnSync(process.execPath, [CLI, '--root', root, '--mark', '--now', '2026-12-07T14:00:00Z'], { env, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const marker = JSON.parse(readFileSync(join(root, '.editor/digests/2026-12-07.json'), 'utf8'));
+  assert.deepEqual(marker, { week: '2026-12-07', posted: false });
+  const files = spawnSync('git', ['show', '--name-only', '--format=', 'HEAD'], { cwd: root, encoding: 'utf8' }).stdout.trim();
+  assert.equal(files, '.editor/digests/2026-12-07.json');
+});
+
+test('a same-night rerun record (<night>-2.json) is read by the digest too', () => {
+  const { root, gh } = makeDigestRepo();
+  put(root, '.editor/runs/2026-12-03-2.json', JSON.stringify({ night: '2026-12-03', refused: [{ id: 'rerun1', rules: ['editor-refused'] }], quarantined: [] }));
+  const d = buildDigest(root, { env: gh.env, now: NOW });
+  assert.equal(d.refused.count, 4);
+  assert.ok(d.refused.items.some((i) => i.id === 'rerun1' && i.night === '2026-12-03'));
+});
+
+test('the digest lists the source item ids of a refused proposal (ids only)', () => {
+  const { root, gh } = makeDigestRepo();
+  put(root, '.editor/runs/2026-12-04.json', JSON.stringify({ night: '2026-12-04', refused: [{ id: 'p5', rules: ['api-key'], sources: ['dana3'] }], quarantined: [] }));
+  const d = buildDigest(root, { env: gh.env, now: NOW });
+  assert.deepEqual(d.refused.items.find((i) => i.id === 'p5').sources, ['dana3']);
+  assert.match(digestMarkdown(d), /- 2026-12-04 p5: api-key \(item dana3\)/);
 });

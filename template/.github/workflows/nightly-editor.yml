@@ -6,8 +6,9 @@
 #   # TEAM-BRAIN:CRON         The cron lines. GitHub cron is UTC only, so setup writes the
 #                             one or two UTC times that can be 2 AM local (standard and
 #                             daylight time; see tools/lib/schedule.mjs cronFor). The gate
-#                             step skips the run that is not 2 AM local. The template
-#                             default is 02:05 UTC.
+#                             step runs at 2 or 3 AM local (a late cron, the spring-forward
+#                             night) and skips a night that already has a run record. The
+#                             template default is 02:05 UTC.
 #   # TEAM-BRAIN:AUTH-STEPS   Extra login steps for OIDC auth modes (Bedrock: AWS
 #                             credentials; Vertex: Google auth; Foundry: Azure login).
 #                             Empty for the API key and Claude token modes.
@@ -15,6 +16,11 @@
 #                             anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }} or
 #                             claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 #                             or use_bedrock: "true" / use_vertex: "true".
+#
+# Order after the editor: post (apply, housekeep, run record; local commits only), push the
+# default branch, then publish (waiting branches, issues, applied markers), Teams notices and
+# inbox cleanup. Publish, notices and cleanup run only when the push succeeded, so nothing
+# describes a change that never reached the remote and no inbox item is lost.
 #
 # Teams notices (optional): secret TEAMS_WEBHOOK_URL, used only by the notify step after the push
 # (tools/notify.mjs); without it that step logs one line and does nothing.
@@ -124,29 +130,37 @@ jobs:
             --allowedTools "Read,Glob,Grep,Edit(./.editor/proposals.json)"
             --disallowedTools "Bash,PowerShell,Monitor,REPL,WebFetch,WebSearch,NotebookEdit,Agent,Task,SendMessage,CronCreate,RemoteTrigger,EnterWorktree,mcp__*,Read(./.git/**),Read(./.inbox/.git/**),Read(./gha-creds-*.json)"
 
-      - name: Check, apply, housekeep, record (no AI)
+      - name: Check, apply, housekeep, record (no AI; local commits only, nothing pushed)
         if: steps.gate.outputs.run == 'true' && !cancelled()
         id: post
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-          echo "::add-mask::$header"
-          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="$header"
-          node tools/nightly.mjs post --work "$WORK" --push --editor-outcome "${{ steps.claude.outcome }}"
+        run: node tools/nightly.mjs post --work "$WORK" --editor-outcome "${{ steps.claude.outcome }}"
 
+      # Fetch and retry. If someone pushed meanwhile the step fails: nothing below runs, the
+      # inbox is kept and the next run files the same items again (no issue or branch exists yet).
       - name: Push the default branch
         if: steps.gate.outputs.run == 'true' && !cancelled() && steps.post.outcome == 'success'
+        id: push
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           echo "::add-mask::$header"
           export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="$header"
-          git push origin "HEAD:${{ github.event.repository.default_branch }}"
+          node tools/nightly.mjs push --work "$WORK" --branch "${{ github.event.repository.default_branch }}"
+
+      - name: Open issues and push waiting branches (only after the default branch landed)
+        if: steps.gate.outputs.run == 'true' && !cancelled() && steps.push.outcome == 'success'
+        id: publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$header"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="$header"
+          node tools/nightly.mjs publish --work "$WORK" --push --branch "${{ github.event.repository.default_branch }}"
 
       - name: Post Teams notices (refused items to the admin, merged changes to each champion)
-        if: steps.gate.outputs.run == 'true' && !cancelled() && steps.post.outcome == 'success'
+        if: steps.gate.outputs.run == 'true' && !cancelled() && steps.push.outcome == 'success'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -155,7 +169,7 @@ jobs:
         run: node tools/notify.mjs --night "$NIGHT"
 
       - name: Remove processed items from the inbox repo
-        if: steps.gate.outputs.run == 'true' && !cancelled() && steps.post.outcome == 'success'
+        if: steps.gate.outputs.run == 'true' && !cancelled() && steps.push.outcome == 'success'
         working-directory: .inbox
         env:
           INBOX_TOKEN: ${{ secrets.TEAM_BRAIN_INBOX_TOKEN }}
@@ -177,7 +191,7 @@ jobs:
           exit 1
 
       - name: Fail the run when the night needs the admin's attention
-        if: steps.gate.outputs.run == 'true' && !cancelled() && steps.post.outputs.healthy != 'true'
+        if: steps.gate.outputs.run == 'true' && !cancelled() && (steps.post.outputs.healthy != 'true' || steps.publish.outputs.healthy == 'false')
         run: |
           echo "The nightly editor finished with status '${{ steps.post.outputs.status }}' and needs a look."
           echo "See .editor/alerts/ in the main repo for item ids and rule names (never item text)."

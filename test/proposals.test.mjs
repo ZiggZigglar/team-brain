@@ -142,7 +142,8 @@ test('secrets in a proposed line or reason are refused by rule name only', () =>
     base({ id: 's2', reason: 'The wifi password is Blue-Bird-42-xyz' }),
   ]);
   assert.equal(r.valid.length, 0);
-  assert.deepEqual(r.refused, [{ id: 's1', rules: ['card-number'] }, { id: 's2', rules: ['password'] }]);
+  // The accounted source item ids ride along (ids only), so the admin can find what to purge.
+  assert.deepEqual(r.refused, [{ id: 's1', rules: ['card-number'], sources: ['dana1'] }, { id: 's2', rules: ['password'], sources: ['dana1'] }]);
   assert.ok(!JSON.stringify(r).includes('4111'));
   assert.ok(!JSON.stringify(r).includes('Blue-Bird'));
 });
@@ -250,4 +251,15 @@ test('only live facts block an add: struck lines with the same text do not', () 
   put(root, 'departments/sales/pricing.md', `${fm()}# Pricing\n\n- ~~2026-10-01 (Marco Diaz, via MCP): Dry van rate is 2.40 dollars per mile.~~ (superseded 2026-11-01 by editor: changed)\n${HUMAN}\n`);
   const r = validateProposals({ night: NIGHT, proposals: [base()] }, { repoRoot: root, settings, items, night: NIGHT });
   assert.deepEqual(r.invalid, []);
+});
+
+test('allowContactEmails reaches the secret check of proposals', () => {
+  const EMAIL_LINE = '- 2026-12-09 (Dana Reyes, via MCP): Dry van quotes go to quotes@bluebird.example at 2.40 dollars per mile.';
+  const emailItems = { ...items, dana1: { ...items.dana1, body: 'Dry van quotes go to quotes@bluebird.example, rate is 2.40 dollars per mile.' } };
+  const on = run([base({ line: EMAIL_LINE })], { items: emailItems, settings: { ...settings, allowContactEmails: true } });
+  assert.equal(on.valid.length, 1);
+  assert.deepEqual(on.refused, []);
+  const off = run([base({ line: EMAIL_LINE })], { items: emailItems });
+  assert.equal(off.valid.length, 0);
+  assert.deepEqual(off.refused, [{ id: 'p1', rules: ['contact-email'], sources: ['dana1'] }]);
 });

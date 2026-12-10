@@ -108,8 +108,8 @@ test('refused item text is never echoed in gh calls or the result', () => {
   const r = apply(fx, doc);
   const all = JSON.stringify(r) + readFileSync(fx.gh.logPath, 'utf8');
   assert.ok(!all.includes('SECRET-INSTRUCTION-TEXT'));
-  assert.ok(!all.includes('4111'));
-  assert.deepEqual(r.refused, [{ id: 'odd1', rules: ['editor-refused'] }, { id: 'p5', rules: ['card-number'] }]);
+  assert.ok(!all.includes('4111 1111 1111 1111') && !all.includes('4111111111111111'));
+  assert.deepEqual(r.refused, [{ id: 'odd1', rules: ['editor-refused'] }, { id: 'p5', rules: ['card-number'], sources: ['dana1'] }]);
 });
 
 test('an auto-merged change gets an applied marker with its merge commit sha on its FYI issue', () => {

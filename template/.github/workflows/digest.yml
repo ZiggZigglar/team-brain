@@ -10,10 +10,12 @@
 #                              or two UTC times that can be Monday 8:05 AM local (standard and
 #                              daylight time; the day-of-week field follows the local day, see
 #                              tools/lib/schedule.mjs cronFor with weekday: 1). The gate step
-#                              skips the run that is not Monday 8 AM local. The template
-#                              default is Monday 08:05 UTC.
+#                              skips a run that is not Monday 8 or 9 AM local, or a week that
+#                              already has its marker. The template default is Monday 08:05 UTC.
 #
-# Same two-cron plus local-hour check pattern as the nightly editor. Nothing is pushed.
+# Same two-cron plus local-hour check pattern as the nightly editor. The gate accepts Monday 8 or
+# 9 AM local (a late cron still goes) and skips when this week's marker .editor/digests/<day>.json
+# exists. The digest step writes that marker and the last step pushes it (nothing else is pushed).
 name: Weekly digest
 
 on:
@@ -22,7 +24,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   issues: read
 
 concurrency:
@@ -57,4 +59,24 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TEAMS_WEBHOOK_URL: ${{ secrets.TEAMS_WEBHOOK_URL }}
-        run: node tools/digest.mjs
+        run: |
+          git config --global user.name "team-brain editor"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          node tools/digest.mjs --mark
+
+      - name: Push this week's digest marker
+        if: steps.gate.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$header"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="$header"
+          for attempt in 1 2 3; do
+            git push -q origin "HEAD:$BRANCH" && exit 0
+            [ "$attempt" = 3 ] && break
+            echo "Marker push failed (attempt $attempt); rebasing and retrying."
+            git pull --rebase -q origin "$BRANCH"
+          done
+          exit 1

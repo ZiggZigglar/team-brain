@@ -67,16 +67,18 @@ test('no token is left where the model can read it', () => {
   assert.ok(!/GH_TOKEN|INBOX_TOKEN/.test(claude.body.replace(/github_token: \$\{\{ secrets\.GITHUB_TOKEN \}\}/, '')));
   assert.match(claude.body, /blockReadsOutsideWorkingDirectories/);
   assert.match(claude.body, /blockWritesOutsideWorkingDirectories/);
-  const push = s.find((x) => /git push origin|git push "\$/.test(x.body) && !x.body.includes('.inbox'));
+  const push = s.find((x) => /nightly\.mjs push/.test(x.body));
   assert.ok(push, 'a push step exists');
+  assert.match(push.body, /GH_TOKEN: \$\{\{ secrets\.GITHUB_TOKEN \}\}/);
   const inbox = s.find((x) => x.body.includes('working-directory: .inbox'));
   assert.match(inbox.body, /INBOX_TOKEN: \$\{\{ secrets\.TEAM_BRAIN_INBOX_TOKEN \}\}/);
   assert.match(inbox.body, /git pull --rebase/);
   const post = s.find((x) => x.body.includes('nightly.mjs post'));
   assert.match(post.body, /--editor-outcome "\$\{\{ steps\.claude\.outcome \}\}"/);
-  assert.match(post.body, /GH_TOKEN: \$\{\{ secrets\.GITHUB_TOKEN \}\}/);
+  assert.ok(!/TOKEN|--push/.test(post.body), 'post only works locally: no token, no push');
   const fail = s[s.length - 1];
   assert.match(fail.body, /steps\.post\.outputs\.healthy != 'true'/);
+  assert.match(fail.body, /steps\.publish\.outputs\.healthy == 'false'/);
 });
 
 test('both repos are checked out; inbox with its own token into .inbox', () => {
@@ -102,7 +104,31 @@ test('the Claude step uses the action with locked tools, model and turns from co
   const at = (re) => order.findIndex((n, i) => re.test(s[i].body));
   assert.ok(at(/nightly\.mjs prescan/) < at(/claude-code-action/));
   assert.ok(at(/claude-code-action/) < at(/nightly\.mjs post/));
-  assert.match(yml(), /nightly\.mjs post [^\n]*--push/);
+});
+
+test('push gates everything that reaches GitHub or the inbox; issues only after the push', () => {
+  const s = steps(yml());
+  const idx = (re) => s.findIndex((x) => re.test(x.body));
+  const post = idx(/nightly\.mjs post/);
+  const push = idx(/nightly\.mjs push/);
+  const publish = idx(/nightly\.mjs publish/);
+  const notify = idx(/notify\.mjs/);
+  const inbox = idx(/working-directory: \.inbox/);
+  assert.ok(post < push && push < publish && publish < notify && notify < inbox, 'post, push, publish, notify, inbox cleanup');
+  assert.match(s[push].body, /id: push/);
+  assert.match(s[push].body, /steps\.post\.outcome == 'success'/);
+  assert.match(s[push].body, /--branch "\$\{\{ github\.event\.repository\.default_branch \}\}"/);
+  for (const i of [publish, notify, inbox]) {
+    assert.match(s[i].body, /if: [^\n]*steps\.push\.outcome == 'success'/, s[i].name);
+  }
+  assert.match(s[publish].body, /id: publish/);
+  assert.match(s[publish].body, /nightly\.mjs publish [^\n]*--push/);
+  assert.match(s[publish].body, /GH_TOKEN: \$\{\{ secrets\.GITHUB_TOKEN \}\}/);
+  // No other step pushes the default branch or opens issues.
+  for (const [i, x] of s.entries()) {
+    if (i === push || i === publish || i === inbox) continue;
+    assert.ok(!/git push|nightly\.mjs post [^\n]*--push/.test(x.body), x.name);
+  }
 });
 
 test('editor docs exist with the key rules', () => {

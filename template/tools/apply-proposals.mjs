@@ -107,6 +107,25 @@ export function planNight(validated, { night, settings }) {
   return { changes, questions, refused: [...editorRefused, ...validated.refused] };
 }
 
+/**
+ * A rerun on the same night must not reuse a branch name that already exists (locally or on the
+ * remote, as last fetched): such a branch gets a -2, -3, ... suffix. The issue body records the
+ * name actually used, so approvals find the right branch.
+ */
+export function renameTakenBranches(repoRoot, changes, { night, remote = 'origin', env } = {}) {
+  let refs = '';
+  try { refs = git(repoRoot, ['for-each-ref', '--format=%(refname)', `refs/heads/brain/${night}/`, `refs/remotes/${remote}/brain/${night}/`], env); } catch { return; }
+  const taken = new Set(refs.split('\n').filter(Boolean).map((r) => r.replace(/^refs\/heads\//, '').replace(`refs/remotes/${remote}/`, '')));
+  for (const c of changes) {
+    if (taken.has(c.branch)) {
+      let k = 2;
+      while (taken.has(`${c.branch}-${k}`)) k++;
+      c.branch = `${c.branch}-${k}`;
+    }
+    taken.add(c.branch);
+  }
+}
+
 export function snapshot(repoRoot) {
   const dir = mkdtempSync(join(tmpdir(), 'tb-before-'));
   for (const rel of ['company', 'departments', '.team-brain/config.json']) {
@@ -134,11 +153,13 @@ const summary = (c, extra = {}) => ({
  * @param {string} repoRoot
  * @param {object} doc parsed proposals JSON
  * @param {{ night: string, settings?: object, items?: object, dryRun?: boolean, push?: boolean,
- *   remote?: string, env?: object, guard?: Function, now?: Date }} options
+ *   remote?: string, env?: object, guard?: Function, now?: Date, defer?: boolean }} options
+ * `defer: true` applies locally only and returns `pending` for publishPending (no push, no gh).
  */
-export function applyProposals(repoRoot, doc, { night, settings = loadSettings(repoRoot), items, dryRun = false, push = false, remote = 'origin', env, guard = checkTrees, now = new Date() } = {}) {
+export function applyProposals(repoRoot, doc, { night, settings = loadSettings(repoRoot), items, dryRun = false, push = false, remote = 'origin', env, guard = checkTrees, now = new Date(), defer = false } = {}) {
   const validated = validateProposals(doc, { night, repoRoot, settings, items });
   const plan = planNight(validated, { night, settings });
+  renameTakenBranches(repoRoot, plan.changes, { night, remote, env });
   const counts = {
     added: 0, superseded: 0, staleMarked: 0, questions: plan.questions.length,
     refused: plan.refused.length, invalid: validated.invalid.length, merged: 0, waiting: 0,
@@ -221,50 +242,85 @@ export function applyProposals(repoRoot, doc, { night, settings = loadSettings(r
     counts.staleMarked += diff.staleMarked;
     if (c.waits) counts.waiting++; else counts.merged++;
   }
-  const waiting = done.filter((d) => d.c.waits).map((d) => d.c.branch);
-  if (push && waiting.length) G(['push', '-q', remote, ...waiting.map((b) => `refs/heads/${b}:refs/heads/${b}`)]);
+  const pending = {
+    waiting: done.filter((d) => d.c.waits).map((d) => d.c.branch),
+    issues: [...done.map((d) => ({ ...d.c, mergeSha: d.mergeSha })), ...plan.questions.map((c) => ({ ...c, mergeSha: null }))],
+  };
+  const result = {
+    status: 'applied', ...common, counts, defaultBranch, base,
+    changes: done.map(({ c, diff }) => summary(c, { merged: !c.waits, issue: null, diff })),
+    questions: plan.questions.map((c) => summary(c, { issue: null, convertedFrom: c.convertedFrom ?? null })),
+    alerts: [],
+  };
+  // The nightly workflow defers this until the default branch reached the remote, so no issue,
+  // marker or waiting branch ever describes a change that did not land.
+  if (defer) return { ...result, pending };
+  const pub = publishPending(repoRoot, pending, { night, env, push, remote, now, staleDays: settings.thresholds?.staleDays });
+  return withIssues(result, pub);
+}
 
-  // GitHub issues. A failed issue is recorded and alerted; the rest still go out.
+/** Copy the issue addresses and publish alerts into an applied result (or run record). */
+export function withIssues(result, pub) {
+  const url = (c) => (Object.hasOwn(pub.issues, c.id) ? pub.issues[c.id] : c.issue ?? null);
+  return {
+    ...result,
+    changes: (result.changes ?? []).map((c) => ({ ...c, issue: url(c) })),
+    questions: (result.questions ?? []).map((c) => ({ ...c, issue: url(c) })),
+    alerts: [...(result.alerts ?? []), ...pub.alerts],
+  };
+}
+
+/**
+ * Push the waiting branches and open the GitHub issues (plus the applied marker of each merged
+ * change). Run only once the default branch is on the remote. A failed branch push or issue is
+ * alerted (ids only); the rest still go out. A waiting change whose branch did not reach the
+ * remote gets no issue (there would be nothing to approve).
+ * @returns {{ issues: Record<string, string|null>, alerts: object[] }}
+ */
+export function publishPending(repoRoot, pending, { night, env, push = false, remote = 'origin', now = new Date(), staleDays } = {}) {
+  const G = (args) => git(repoRoot, args, env);
   const alerts = [];
-  const staleDays = settings.thresholds?.staleDays;
-  const all = [...done.map((d) => d.c), ...plan.questions];
+  const unpushed = new Set();
+  if (push) {
+    for (const b of pending.waiting ?? []) {
+      try { G(['push', '-q', remote, `refs/heads/${b}:refs/heads/${b}`]); } catch { unpushed.add(b); }
+    }
+  }
+  const issues = {};
+  const all = [];
+  for (const c of pending.issues ?? []) {
+    if (c.waits && unpushed.has(c.branch)) { issues[c.id] = null; alerts.push({ kind: 'branch-push-failed', id: c.id, rules: ['git-push-branch'] }); } else all.push(c);
+  }
   const used = [...new Set(all.flatMap((c) => c.labels))].sort();
   for (const l of used) {
     const [color, description] = LABEL_INFO[l] ?? ['1D76DB', `Department ${l.slice(5)}`];
     try { run('gh', ['label', 'create', l, '--color', color, '--description', description, '--force'], { cwd: repoRoot, env }); } catch { /* labels may already exist */ }
   }
   const tmpBodies = mkdtempSync(join(tmpdir(), 'tb-issue-'));
-  const issues = new Map();
   try {
-    const shaOf = new Map(done.map((d) => [d.c.id, d.mergeSha]));
     for (const c of all) {
       const file = join(tmpBodies, `${c.id}.md`);
       writeFileSync(file, issueBody(c, night, staleDays));
       try {
         const out = run('gh', ['issue', 'create', '--title', c.title, '--body-file', file, ...c.labels.flatMap((l) => ['--label', l])], { cwd: repoRoot, env });
         const url = out.split('\n').pop().trim() || null;
-        issues.set(c.id, url);
-        // Merged changes record their merge commit, so undo reverts exactly that commit.
+        issues[c.id] = url;
+        // Merged changes record their merge commit, so undo reverts exactly that change.
         const num = /\/issues\/(\d+)$/.exec(url ?? '')?.[1];
-        if (shaOf.get(c.id) && num) {
+        if (c.mergeSha && num) {
           try {
-            comment(repoRoot, env, num, `${marker('applied', { sha: shaOf.get(c.id), at: isoNoMs(now), note: c.note })}\nAlready merged by the nightly editor. Add the label \`undo\` within the undo window to revert it.`);
+            comment(repoRoot, env, num, `${marker('applied', { sha: c.mergeSha, at: isoNoMs(now), note: c.note })}\nAlready merged by the nightly editor. Add the label \`undo\` within the undo window to revert it.`);
           } catch { alerts.push({ kind: 'issue-failed', id: c.id, rules: ['gh-issue-comment'] }); }
         }
       } catch {
-        issues.set(c.id, null);
+        issues[c.id] = null;
         alerts.push({ kind: 'issue-failed', id: c.id, rules: ['gh-issue-create'] });
       }
     }
   } finally {
     rmSync(tmpBodies, { recursive: true, force: true });
   }
-  return {
-    status: 'applied', ...common, counts, defaultBranch, base,
-    changes: done.map(({ c, diff }) => summary(c, { merged: !c.waits, issue: issues.get(c.id), diff })),
-    questions: plan.questions.map((c) => summary(c, { issue: issues.get(c.id), convertedFrom: c.convertedFrom ?? null })),
-    alerts,
-  };
+  return { issues, alerts };
 }
 
 function main(argv) {

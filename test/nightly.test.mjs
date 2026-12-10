@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
-import { stepPrescan, stepVerifyWorkspace, stepPost, stepFinish, editorConfig } from '../template/tools/nightly.mjs';
+import { stepPrescan, stepVerifyWorkspace, stepPost, stepFinish, stepPush, stepPublish, editorConfig, gate } from '../template/tools/nightly.mjs';
 import { isEditorHour, cronFor } from '../template/tools/lib/schedule.mjs';
 import { formatInboxItem, inboxPath } from '../template/tools/lib/inbox.mjs';
 import { tmp, put, get } from './helpers.mjs';
@@ -74,7 +74,7 @@ test('prescan step deletes quarantined items at once and records ids and rules o
   assert.deepEqual(r.quarantined, [{ id: 'card1', rules: ['card-number'], path: 'inbox/finance/20261209T160000Z-card1.md' }]);
   assert.equal(r.clean.length, 4);
   const saved = readFileSync(join(fx.work, 'prescan.json'), 'utf8');
-  assert.ok(!saved.includes(CARD) && !saved.includes('4111'));
+  assert.ok(!saved.includes(CARD) && !saved.includes(CARD.replaceAll(' ', '')));
 });
 
 test('verify-workspace flags any change outside the proposals file', () => {
@@ -120,9 +120,12 @@ test('post: applies, housekeeps, writes and commits the run record, lists proces
   assert.ok(get(fx.root, 'departments/sales/pricing.md').includes(`${OLD} [stale]`));
   assert.ok(existsSync(join(fx.root, 'departments/sales/INDEX.md')));
 
+  stepPublish(fx.opts);
   const everything = JSON.stringify(rec) + JSON.stringify(alerts) + readFileSync(fx.gh.logPath, 'utf8');
   assert.ok(!everything.includes('SECRET-INSTRUCTION-TEXT'));
-  assert.ok(!everything.includes('4111'));
+  // The full fake card number, spaced and unspaced (a short digit run could appear in a random sha).
+  assert.ok(!everything.includes(CARD));
+  assert.ok(!everything.includes(CARD.replaceAll(' ', '')));
 });
 
 test('post: a thrown-away night keeps clean items for tomorrow and alerts the admin', () => {
@@ -240,4 +243,126 @@ test('post: editor-failed discards stray edits before committing anything', () =
   assert.equal(existsSync(join(fx.root, 'company/new-note.md')), false);
   assert.ok(!g(fx.root, 'show', 'HEAD:departments/sales/pricing.md').includes('edited by the model'));
   assert.equal(g(fx.root, 'status', '--porcelain'), '');
+});
+
+// Item 1: push the default branch first; issues and waiting branches only after it landed.
+function withOrigin(fx) {
+  const origin = tmp();
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
+  g(fx.root, 'remote', 'add', 'origin', origin);
+  g(fx.root, 'push', '-q', 'origin', 'main');
+  g(fx.root, 'fetch', '-q', 'origin');
+  const show = (...args) => execFileSync('git', ['--git-dir', origin, ...args], { encoding: 'utf8' }).trim();
+  return { origin, show };
+}
+
+test('post makes no GitHub calls and pushes nothing; publish runs only after the push', () => {
+  const fx = fixture();
+  const { show } = withOrigin(fx);
+  stepPrescan(fx.opts);
+  writeProposals(fx);
+  const rec = stepPost({ ...fx.opts, push: true });
+  assert.deepEqual(fx.gh.calls(), [], 'no issues before the default branch landed');
+  assert.equal(show('branch', '--list', 'brain/*'), '', 'no waiting branch before the default branch landed');
+  assert.ok(rec.changes.every((c) => c.issue === null));
+  assert.equal(stepPush(fx.opts).status, 'pushed');
+  assert.equal(show('rev-parse', 'main'), g(fx.root, 'rev-parse', 'HEAD'));
+  const pub = stepPublish({ ...fx.opts, push: true });
+  assert.equal(pub.status, 'published');
+  assert.match(show('branch', '--list', 'brain/*'), /brain\/2026-12-10\/p3/);
+  const creates = fx.gh.calls().filter((c) => c.argv[0] === 'issue' && c.argv[1] === 'create');
+  assert.equal(creates.length, 3);
+  // The record names the issues and is pushed again.
+  const saved = JSON.parse(show('show', `main:.editor/runs/${NIGHT}.json`));
+  assert.ok(saved.changes.every((c) => /\/issues\/\d+$/.test(c.issue)));
+  assert.ok(saved.questions.every((c) => /\/issues\/\d+$/.test(c.issue)));
+  // Merged changes get their applied marker comment with the merge sha that reached the remote.
+  const comments = fx.gh.calls().filter((c) => c.argv[0] === 'issue' && c.argv[1] === 'comment');
+  assert.equal(comments.length, 1);
+});
+
+test('push: when the remote moved the run fails, nothing is published and nothing reached the remote', () => {
+  const fx = fixture();
+  const { origin, show } = withOrigin(fx);
+  // Someone pushes to main while the editor runs.
+  const other = tmp();
+  execFileSync('git', ['clone', '-q', origin, other]);
+  g(other, 'config', 'user.name', 'Other Person');
+  g(other, 'config', 'user.email', 'other@bluebird.example');
+  put(other, 'company/holidays.md', `${get(other, 'company/holidays.md')}- 2026-12-09 (Jane Doe, via MCP): Office closed on July 4.\n`);
+  g(other, 'commit', '-q', '-am', 'meanwhile');
+  g(other, 'push', '-q', 'origin', 'main');
+  const remoteTip = show('rev-parse', 'main');
+  stepPrescan(fx.opts);
+  writeProposals(fx);
+  stepPost({ ...fx.opts, push: true });
+  const r = stepPush(fx.opts);
+  assert.equal(r.status, 'remote-moved');
+  assert.equal(show('rev-parse', 'main'), remoteTip, 'the remote is untouched');
+  assert.equal(show('branch', '--list', 'brain/*'), '');
+  assert.deepEqual(fx.gh.calls(), [], 'no issue, no marker, no card data');
+  // The CLI exits non-zero and says the inbox is kept.
+  const cli = spawnSync(process.execPath, [SCRIPT, 'push', '--root', fx.root, '--work', fx.work], { encoding: 'utf8', env: fx.gh.env });
+  assert.equal(cli.status, 1);
+  assert.match(cli.stderr, /inbox is kept/);
+});
+
+test('push: a failed push with an unmoved remote is retried', () => {
+  const fx = fixture();
+  withOrigin(fx);
+  stepPrescan(fx.opts);
+  writeProposals(fx);
+  stepPost(fx.opts);
+  let calls = 0;
+  const flaky = (args) => { if (args[0] === 'push' && calls++ === 0) throw new Error('network'); };
+  assert.equal(stepPush({ ...fx.opts, beforeGit: flaky }).status, 'pushed');
+  assert.equal(calls, 2);
+});
+
+// Item 13: 2 or 3 AM local, once a night.
+test('gate: 2 or 3 AM local, skipped when the night already has a run record; DST spring-forward runs at 3', () => {
+  const fx = makeRepo();
+  const at = (iso, event = 'schedule', tz = 'America/Chicago') => gate(fx.root, { event, timezone: tz, now: new Date(iso), night: iso.slice(0, 10) }).run;
+  assert.equal(at('2026-12-10T08:05:00Z'), true); // 2:05 CST
+  assert.equal(at('2026-12-10T09:20:00Z'), true); // 3:20 CST, a late cron
+  assert.equal(at('2026-12-10T07:05:00Z'), false); // 1:05 CST
+  assert.equal(at('2026-12-10T10:05:00Z'), false); // 4:05 CST
+  // Spring forward 2027-03-14: 2 AM does not exist. 07:05 UTC is 1:05 CST, 08:05 UTC is 3:05 CDT.
+  assert.equal(at('2027-03-14T07:05:00Z'), false);
+  assert.equal(at('2027-03-14T08:05:00Z'), true);
+  // Summer: the crons land at 2:05 and 3:05 CDT; the second one is skipped once a record exists.
+  assert.equal(at('2026-07-10T07:05:00Z'), true);
+  put(fx.root, '.editor/runs/2026-07-10.json', '{}');
+  assert.equal(at('2026-07-10T08:05:00Z'), false);
+  assert.equal(at('2026-07-10T08:05:00Z', 'workflow_dispatch'), true, 'manual runs always go');
+});
+
+// Item 12: a same-night rerun keeps the first record and uses fresh branch names.
+test('a same-night rerun writes <night>-2.json and suffixes a waiting branch that already exists', () => {
+  const fx = fixture();
+  const { show } = withOrigin(fx);
+  stepPrescan(fx.opts);
+  writeProposals(fx);
+  stepPost(fx.opts);
+  assert.equal(stepPush(fx.opts).status, 'pushed');
+  stepPublish({ ...fx.opts, push: true });
+  const first = get(fx.root, `.editor/runs/${NIGHT}.json`);
+  // The admin runs it again by hand the same night, with a new inbox item and the same ids.
+  const item = { id: 'ana9', author: 'Ana Lee', email: 'ana@bluebird.example', sourceType: 'person', door: 'Forms', department: 'finance', createdAt: '2026-12-09T18:00:00.000Z', body: 'Invoices over 9,000 dollars need a third sign-off.' };
+  put(fx.root, join('.inbox', inboxPath(item)), formatInboxItem(item));
+  const work2 = tmp();
+  const o2 = { ...fx.opts, work: work2 };
+  stepPrescan(o2);
+  writeProposals(fx, { night: NIGHT, proposals: [{ id: 'p3', type: 'add', department: 'finance', note: 'departments/finance/billing.md', line: '- 2026-12-09 (Ana Lee, via Forms): Invoices over 9,000 dollars need a third sign-off.', reason: 'New rule.', conflict: false, unsure: false, sources: ['ana9'] }] });
+  const rec2 = stepPost(o2);
+  assert.equal(rec2.changes[0].branch, `brain/${NIGHT}/p3-2`);
+  assert.equal(stepPush(o2).status, 'pushed');
+  const pub = stepPublish({ ...o2, push: true });
+  assert.deepEqual(pub.alerts, [], 'the branch push and the issue went through');
+  assert.equal(get(fx.root, `.editor/runs/${NIGHT}.json`), first, 'the first record is untouched');
+  const second = JSON.parse(show('show', `main:.editor/runs/${NIGHT}-2.json`));
+  assert.equal(second.changes[0].branch, `brain/${NIGHT}/p3-2`);
+  assert.match(show('branch', '--list', 'brain/*'), /p3-2/);
+  const body = fx.gh.calls().filter((c) => c.argv[1] === 'create').at(-1).body;
+  assert.match(body, new RegExp(`branch: brain/${NIGHT}/p3-2`));
 });

@@ -7,16 +7,19 @@
 //     thresholds.pendingFlagDays (3), and open `timed-out` issues
 //   - stale facts: counted in the current notes (the [stale] marker, or older than staleDays)
 //   - refused and quarantined items: ids and rule names from the editor's run records
-//     (.editor/runs/<night>.json) of the week, so an admin can spot an editor that refuses too much
+//     (.editor/runs/<night>.json and same-night reruns <night>-2.json, ...) of the week, so an
+//     admin can spot an editor that refuses too much
 // and posted to Teams as cards/digest.json.
 //
 // Usage: node digest.mjs [--root .] [--dry-run] [--now <iso>] [--today D] [--repo-url <https url>]
 //          [--summary-file <path>]
-//        node digest.mjs gate --event <name> [--now <iso>]    step output run=true on Monday 8 AM
-//                                                             company time (manual runs always go)
+//          [--mark]   also write and commit this week's marker .editor/digests/<today>.json
+//        node digest.mjs gate --event <name> [--now <iso>]    step output run=true on Monday 8 or
+//                     9 AM company time (9 covers a late cron) unless this week's marker exists;
+//                     manual runs always go
 // The webhook is the TEAMS_WEBHOOK_URL environment variable (a GitHub secret); without it the
 // digest is still built (and written to the job summary) and the post is skipped with a log line.
-import { readFileSync, readdirSync, existsSync, appendFileSync } from 'node:fs';
+import { readFileSync, existsSync, appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { git, run, diffCounts } from './lib/git.mjs';
@@ -28,7 +31,8 @@ import { CONFIG_PATH } from './lib/config.mjs';
 import { listIssues, TIMED_OUT_LABEL } from './lib/approvals.mjs';
 import { refusedEntries } from './lib/refused.mjs';
 import { fillCard, postCard } from './lib/cards.mjs';
-import { isLocalTime, zonedTime } from './lib/schedule.mjs';
+import { isEditorWindow, localWeekday, zonedTime } from './lib/schedule.mjs';
+import { runFiles } from './lib/runs.mjs';
 import { setOutput } from './lib/output.mjs';
 
 const DAY = 86400000;
@@ -93,8 +97,7 @@ function refusedItems(root, from, today) {
   const items = [];
   let count = 0;
   if (!existsSync(dir)) return { count, items };
-  for (const f of readdirSync(dir).filter((n) => /^\d{4}-\d{2}-\d{2}\.json$/.test(n)).sort()) {
-    const night = f.slice(0, 10);
+  for (const { name: f, night } of runFiles(root)) {
     // `from` is the night of the previous digest day: its 2 AM run came before that digest, so it was reported then.
     if (!isIsoDate(night) || night <= from || night > today) continue;
     let rec;
@@ -166,7 +169,7 @@ export function digestMarkdown(d) {
   for (const f of d.stale.facts) L.push(`- ${f.path}: ${f.date} (${f.author}): ${f.text.length > 80 ? `${f.text.slice(0, 77)}...` : f.text}`);
   L.push('', `## Refused or quarantined (${d.refused.count})`);
   if (!d.refused.count) L.push('- None.');
-  for (const i of d.refused.items) L.push(`- ${i.night} ${i.id}: ${i.rules.join(', ')}`);
+  for (const i of d.refused.items) L.push(`- ${i.night} ${i.id}: ${i.rules.join(', ')}${i.sources ? ` (${i.sources.length === 1 ? 'item' : 'items'} ${i.sources.join(', ')})` : ''}`);
   if (d.refused.count > d.refused.items.length) L.push(`- ${d.refused.count - d.refused.items.length} more entries had no usable id.`);
   return `${L.join('\n')}\n`;
 }
@@ -201,23 +204,47 @@ export async function runDigest(root, { env = process.env, now = new Date(), tod
   return { digest, card, posted: true };
 }
 
+export const markerPath = (day) => `.editor/digests/${day}.json`;
+
+/**
+ * Scheduled runs go on Monday at 8 or 9 AM company time (9 lets a late cron through), but only
+ * once a week: the marker written after a digest makes the second cron skip. Manual runs always go.
+ */
+export function digestGate(root, { event, timezone, now = new Date(), day }) {
+  if (event === 'workflow_dispatch') return { run: true, message: `Building the weekly digest for ${day} (manual run).` };
+  if (localWeekday(timezone, now) !== 1 || !isEditorWindow(timezone, now, DIGEST_HOUR)) return { run: false, message: `Not Monday 8 or 9 AM in ${timezone}; skipping.` };
+  if (existsSync(join(root, markerPath(day)))) return { run: false, message: `The digest for ${day} was already sent; skipping.` };
+  return { run: true, message: `Building the weekly digest for ${day}.` };
+}
+
+/** This week's marker (dates and a flag only), committed so the workflow can push it. */
+export function writeMarker(root, day, posted, env) {
+  const rel = markerPath(day);
+  mkdirSync(join(root, '.editor', 'digests'), { recursive: true });
+  writeFileSync(join(root, rel), `${JSON.stringify({ week: day, posted: posted === true })}\n`);
+  git(root, ['add', '--', rel], env);
+  if (git(root, ['diff', '--cached', '--name-only'], env) !== '') git(root, ['commit', '-q', '-m', `brain: weekly digest ${day}`], env);
+}
+
 async function main(argv) {
   const { positional, flags } = parseArgs(argv, ['root', 'event', 'now', 'today', 'repo-url', 'summary-file']);
   const root = typeof flags.root === 'string' ? flags.root : '.';
   const now = typeof flags.now === 'string' ? new Date(flags.now) : new Date();
   const settings = loadSettings(root);
+  const day = resolveToday(undefined, settings.timezone, now);
   if (positional[0] === 'gate') {
-    const go = flags.event === 'workflow_dispatch' || isLocalTime(settings.timezone, now, { hour: 8, weekday: 1 });
-    setOutput({ run: go });
-    process.stdout.write(go ? `Building the weekly digest for ${resolveToday(undefined, settings.timezone, now)}.\n` : `Not Monday 8 AM in ${settings.timezone}; skipping.\n`);
+    const g = digestGate(root, { event: flags.event, timezone: settings.timezone, now, day });
+    setOutput({ run: g.run });
+    process.stdout.write(`${g.message}\n`);
     return 0;
   }
-  await runDigest(root, {
+  const res = await runDigest(root, {
     now, today: typeof flags.today === 'string' ? flags.today : undefined,
     webhookUrl: process.env.TEAMS_WEBHOOK_URL, repoUrl: typeof flags['repo-url'] === 'string' ? flags['repo-url'] : undefined,
     dryRun: flags['dry-run'] === true,
     summaryFile: typeof flags['summary-file'] === 'string' ? flags['summary-file'] : process.env.GITHUB_STEP_SUMMARY,
   });
+  if (flags.mark === true) writeMarker(root, res.digest.today, res.posted);
   return 0;
 }
 

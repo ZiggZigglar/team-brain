@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Teams notices after the nightly run (no AI). Reads the night's run record
-// (.editor/runs/<night>.json, written by nightly.mjs) and the GitHub issues it names, and posts:
+// (.editor/runs/<night>.json, written by nightly.mjs; for a same-night rerun the newest one,
+// <night>-2.json and so on) and the GitHub issues it names, and posts:
 //   - ONE `refused-alert` card to the admin channel when items were quarantined or refused:
 //     item ids and rule names only, never any text;
 //   - ONE `fyi` card per department that had changes merged automatically: it names the
@@ -21,6 +22,7 @@ import { issueTitle } from './lib/issue-body.mjs';
 import { loadSettings, resolveToday, parseArgs } from './lib/settings.mjs';
 import { isIsoDate } from './lib/dates.mjs';
 import { CONFIG_PATH } from './lib/config.mjs';
+import { latestRunPath } from './lib/runs.mjs';
 
 const issueNumber = (url) => /^https:\/\/[^\s?#]+\/issues\/(\d+)$/.exec(String(url ?? ''))?.[1] ?? null;
 
@@ -56,8 +58,9 @@ export async function notify(root, { night, env = process.env, webhookUrl, repoU
   const settings = loadSettings(root);
   night ??= resolveToday(undefined, settings.timezone);
   if (!isIsoDate(night)) throw new Error('--night must be a date like 2026-12-10');
-  const file = join(root, '.editor', 'runs', `${night}.json`);
-  if (!existsSync(file)) { log(`No run record for ${night}; no Teams cards to post.`); return { posted: 0, failed: 0, cards: [] }; }
+  const rel = latestRunPath(root, night);
+  const file = rel ? join(root, rel) : null;
+  if (!file || !existsSync(file)) { log(`No run record for ${night}; no Teams cards to post.`); return { posted: 0, failed: 0, cards: [] }; }
   const record = JSON.parse(readFileSync(file, 'utf8'));
   if (!dryRun && !webhookUrl) { log('TEAMS_WEBHOOK_URL is not set; no Teams cards were posted.'); return { posted: 0, failed: 0, cards: [] }; }
 

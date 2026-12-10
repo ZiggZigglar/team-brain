@@ -17,6 +17,12 @@ const PLACEHOLDER = /\$\{([A-Za-z][A-Za-z0-9]*)\}/g;
 const MAX_TEXT = 200;
 const MAX_LIST = 25;
 
+/** `; item a` or `; items a, b` for safe source ids, else ''. */
+export function sourcesNote(sources) {
+  const ok = Array.isArray(sources) ? sources.filter((x) => typeof x === 'string' && SAFE_ID.test(x)) : [];
+  return ok.length ? `; ${ok.length === 1 ? 'item' : 'items'} ${ok.join(', ')}` : '';
+}
+
 function template(name, dir = CARDS_DIR) {
   if (!CARD_NAMES.includes(name)) throw new Error(`Unknown card "${String(name).slice(0, 40)}"`);
   return JSON.parse(readFileSync(join(dir, `${name}.json`), 'utf8'));
@@ -61,12 +67,13 @@ function checked(field, value) {
     return value;
   }
   if (field === 'items' || field === 'refusedIds') {
-    // [{ id, rules: [...] }]: only ids and rule names, never item text.
+    // [{ id, rules: [...], sources?: [...] }]: only ids and rule names, never item text. A
+    // refused proposal may name its source inbox item ids (unsafe ones are left out).
     if (!Array.isArray(value) || (field === 'items' && value.length === 0)) bad();
     const one = (e) => {
       const rules = e?.rules;
       if (typeof e?.id !== 'string' || !SAFE_ID.test(e.id) || !Array.isArray(rules) || !rules.length || !rules.every((r) => typeof r === 'string' && RULE.test(r))) bad();
-      return `${e.id} (${rules.join(', ')})`;
+      return `${e.id} (${rules.join(', ')}${sourcesNote(e.sources)})`;
     };
     const shown = value.slice(0, MAX_LIST).map(one);
     if (value.length > MAX_LIST) shown.push(`+${value.length - MAX_LIST} more`);

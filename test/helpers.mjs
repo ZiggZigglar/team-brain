@@ -1,9 +1,15 @@
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 
+// Temp dirs are removed when the test process exits (each test file is its own process), so
+// repeated runs do not fill the temp folder.
+const made = [];
+process.on('exit', () => { for (const d of made) { try { rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ } } });
 export function tmp() {
-  return mkdtempSync(join(tmpdir(), 'tb-'));
+  const d = mkdtempSync(join(tmpdir(), 'tb-'));
+  made.push(d);
+  return d;
 }
 export function put(root, rel, content) {
   const p = join(root, rel);

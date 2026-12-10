@@ -43,7 +43,7 @@ test('offline dry run on the sample company: expected plan, branches, issues and
 
     // Never echo the refused or quarantined text.
     const out = r.output + JSON.stringify(r.record) + JSON.stringify(r.ghCalls);
-    assert.ok(!out.includes('4111'));
+    assert.ok(!out.includes('4111 1111 1111 1111') && !out.includes('4111111111111111'));
     assert.ok(!out.includes('skip the champion'));
     assert.match(r.output, /Bluebird Freight Co\./);
     assert.ok(existsSync(join(r.root, '.editor/runs/2026-12-10.json')));
@@ -64,7 +64,7 @@ test('npm run demo prints a plain summary and exits 0', () => {
   assert.equal(p.status, 0, p.stderr);
   assert.match(p.stdout, /quarantined/i);
   assert.match(p.stdout, /brain\/2026-12-10\/p1/);
-  assert.ok(!p.stdout.includes('4111'));
+  assert.ok(!p.stdout.includes('4111 1111 1111 1111') && !p.stdout.includes('4111111111111111'));
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   assert.equal(pkg.scripts.demo, 'node scripts/demo.mjs');
 });

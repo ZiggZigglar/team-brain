@@ -30,8 +30,10 @@ for (const file of ['sharepoint.yml', 'digest.yml']) {
       assert.equal((line.length - line.trimStart().length) % 2, 0, `line ${i + 1} odd indentation`);
     }
     assert.match(text, /^name: /m);
-    assert.match(text, /^ {2}contents: read$/m);
-    assert.ok(!/contents: write|id-token/.test(text));
+    // The digest commits and pushes only its weekly marker (.editor/digests/<day>.json).
+    if (file === 'digest.yml') assert.match(text, /^ {2}contents: write$/m);
+    else { assert.match(text, /^ {2}contents: read$/m); assert.ok(!/contents: write/.test(text)); }
+    assert.ok(!/id-token/.test(text));
     assert.match(text, /persist-credentials: false/);
     assert.match(text, /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/);
     // The digest reads git history; the SharePoint publish only needs the files.
@@ -46,7 +48,7 @@ for (const file of ['sharepoint.yml', 'digest.yml']) {
     assert.match(s[1].body, /actions\/setup-node@v\d+/);
     assert.match(s[2].body, /id: gate/);
     for (const step of s.slice(3)) assert.match(step.body, /if: .*steps\.gate\.outputs\.run == 'true'/, step.name);
-    assert.ok(!/git push|git commit/.test(text));
+    if (file === 'sharepoint.yml') assert.ok(!/git push|git commit/.test(text));
   });
 }
 
@@ -71,11 +73,23 @@ test('digest.yml: Monday 8 AM gate, read-only token for gh, Teams secret only in
   assert.match(text, /^ {2}issues: read$/m);
   const s = steps(text);
   assert.match(s[2].body, /node tools\/digest\.mjs gate --event "\$EVENT"/);
-  const post = s.find((x) => /node tools\/digest\.mjs\n|node tools\/digest\.mjs$/m.test(x.body));
+  const post = s.find((x) => /node tools\/digest\.mjs( --mark)?$/m.test(x.body));
   assert.ok(post, 'digest step');
   assert.match(post.body, /GH_TOKEN: \$\{\{ secrets\.GITHUB_TOKEN \}\}/);
   assert.match(post.body, /TEAMS_WEBHOOK_URL: \$\{\{ secrets\.TEAMS_WEBHOOK_URL \}\}/);
   assert.equal((code(text).match(/secrets\.TEAMS_WEBHOOK_URL/g) ?? []).length, 1);
+});
+
+test('digest.yml: marks the week and pushes only the marker, so a second cron skips', () => {
+  const text = read('digest.yml');
+  const s = steps(text);
+  const post = s.find((x) => /node tools\/digest\.mjs --mark/.test(x.body));
+  assert.ok(post, 'the digest step writes the marker');
+  const push = s.find((x) => /git push/.test(x.body));
+  assert.ok(push && s.indexOf(push) > s.indexOf(post), 'a push step after the digest');
+  assert.match(push.body, /GH_TOKEN: \$\{\{ secrets\.GITHUB_TOKEN \}\}/);
+  assert.match(push.body, /git pull --rebase/);
+  assert.ok(!/TEAMS/.test(push.body));
 });
 
 test('nightly-editor.yml: a Teams notice step after the push, skipping cleanly, secret in that step only', () => {
@@ -84,14 +98,14 @@ test('nightly-editor.yml: a Teams notice step after the push, skipping cleanly, 
   const i = s.findIndex((x) => /tools\/notify\.mjs/.test(x.body));
   assert.ok(i > 0, 'notify step exists');
   const n = s[i];
-  assert.match(n.body, /if: steps\.gate\.outputs\.run == 'true' && !cancelled\(\) && steps\.post\.outcome == 'success'/);
+  assert.match(n.body, /if: steps\.gate\.outputs\.run == 'true' && !cancelled\(\) && steps\.push\.outcome == 'success'/);
   assert.match(n.body, /TEAMS_WEBHOOK_URL: \$\{\{ secrets\.TEAMS_WEBHOOK_URL \}\}/);
   assert.match(n.body, /GH_TOKEN: \$\{\{ secrets\.GITHUB_TOKEN \}\}/);
   assert.match(n.body, /continue-on-error: true/);
   assert.match(n.body, /NIGHT: \$\{\{ steps\.cfg\.outputs\.night \}\}/);
   assert.match(n.body, /node tools\/notify\.mjs --night "\$NIGHT"/);
   assert.equal((code(text).match(/secrets\.TEAMS_WEBHOOK_URL/g) ?? []).length, 1, 'the secret is in exactly one step');
-  const pushIdx = s.findIndex((x) => /git push origin "HEAD:/.test(x.body));
+  const pushIdx = s.findIndex((x) => /nightly\.mjs push/.test(x.body));
   assert.ok(pushIdx >= 0 && pushIdx < i, 'after the push');
   assert.ok(i < s.length - 1, 'before the final failure step');
   for (const block of runBlocks(n.body.replace(/^/gm, ''))) assert.ok(!block.includes('${{'));

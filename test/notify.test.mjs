@@ -151,3 +151,19 @@ test('CLI: --dry-run prints the cards, and a missing secret is a clean skip', ()
   assert.equal(skip.status, 0, skip.stderr);
   assert.match(skip.stdout, /TEAMS_WEBHOOK_URL is not set/);
 });
+
+test('a same-night rerun: notify reads the newest record of the night', async () => {
+  const { root, gh } = setup();
+  put(root, `.editor/runs/${NIGHT}-2.json`, `${JSON.stringify({ night: NIGHT, status: 'applied', changes: [], refused: [{ id: 'rerun1', rules: ['editor-refused'] }], quarantined: [], questions: [], alerts: [] })}\n`);
+  const h = harness();
+  await notify(root, { ...h.o, env: gh.env });
+  const t = JSON.stringify(h.posts);
+  assert.ok(t.includes('rerun1') && !t.includes('odd1'), 'the rerun record, not the first one');
+});
+
+test('a refused proposal names its source item ids on the admin card (ids only)', async () => {
+  const { root, gh } = setup({ record: { night: NIGHT, status: 'applied', changes: [], questions: [], alerts: [], quarantined: [], refused: [{ id: 'p5', rules: ['api-key'], sources: ['dana3', 'dana4'] }] } });
+  const h = harness();
+  await notify(root, { ...h.o, env: gh.env });
+  assert.ok(JSON.stringify(h.posts).includes('p5 (api-key; items dana3, dana4)'));
+});

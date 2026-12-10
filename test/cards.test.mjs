@@ -123,3 +123,9 @@ test('digest card shows the configured flag threshold and every new field', () =
   assert.match(text, /Waiting over 5 days/);
   for (const v of ['sales: 2 added', 'sales/pricing.md', 'dana1 (card-number); odd1 (editor-refused)']) assert.ok(text.includes(v.replace(/[()]/g, '\\$&')) || text.includes(v), v);
 });
+
+test('refused entries may name their source item ids (safe ids only)', () => {
+  const card = JSON.stringify(fillCard('refused-alert', { ...DATA['refused-alert'], items: [{ id: 'p5', rules: ['api-key'], sources: ['dana3', 'bad id!'] }] }));
+  assert.ok(card.includes('p5 (api-key; item dana3)'));
+  assert.ok(!card.includes('bad id!'));
+});

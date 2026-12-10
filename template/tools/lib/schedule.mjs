@@ -25,6 +25,16 @@ export const localHour = (timezone, now = new Date()) => partsIn(timezone, now).
 /** True when it is `hour` o'clock (any minute) in the timezone. */
 export const isEditorHour = (timezone, now = new Date(), hour = 2) => localHour(timezone, now) === hour;
 
+/**
+ * True at `hour` or the hour after it (any minute). The extra hour lets a delayed cron run and
+ * covers the spring-forward night, when the wanted hour does not exist; callers skip a run that
+ * already happened (nightly: the run record; digest: the week's marker).
+ */
+export const isEditorWindow = (timezone, now = new Date(), hour = 2) => {
+  const h = localHour(timezone, now);
+  return h === hour || h === (hour + 1) % 24;
+};
+
 /** The local day of the week in a timezone: 0 is Sunday, 1 is Monday. */
 export function localWeekday(timezone, now = new Date()) {
   const p = partsIn(timezone, now);

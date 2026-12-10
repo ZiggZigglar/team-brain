@@ -2,7 +2,7 @@
 // The format is documented in editor/PROPOSALS.md. Zero dependencies.
 //
 // validateProposals(doc, options) returns
-//   { night, valid: [proposal], invalid: [{ id, errors }], refused: [{ id, rules }],
+//   { night, valid: [proposal], invalid: [{ id, errors }], refused: [{ id, rules, sources }],
 //     converted: [{ id, from, to, why }], accounted: [inbox item ids] }
 // `accounted` holds the sources of valid and refused entries: the inbox items the night
 // may consume. Item bodies (options.items[id].body) are only read here, never returned.
@@ -107,10 +107,10 @@ function readLines(repoRoot, note) {
   return splitLines(readFileSync(path, 'utf8')).map((l) => l.text);
 }
 
-function secretRules(p) {
+function secretRules(p, { allowContactEmails = false } = {}) {
   const rules = new Set();
   const texts = [p.line, p.target, p.reason, p.newNote?.title, p.newNote?.description];
-  for (const t of texts) if (typeof t === 'string') for (const f of scan(t).findings) rules.add(f.rule);
+  for (const t of texts) if (typeof t === 'string') for (const f of scan(t, { allowContactEmails }).findings) rules.add(f.rule);
   return [...rules];
 }
 
@@ -226,10 +226,13 @@ export function validateProposals(doc, { night, repoRoot, settings = {}, items }
 
     // A secret wins over every other problem: the entry is refused (rule names only) and its
     // source items are consumed so the secret leaves the inbox.
-    const rules = isObj(raw) ? secretRules(raw) : [];
+    const rules = isObj(raw) ? secretRules(raw, { allowContactEmails: settings.allowContactEmails === true }) : [];
     if (rules.length) {
-      out.refused.push({ id, rules });
-      if (Array.isArray(raw.sources)) account({ sources: raw.sources.filter((x) => typeof x === 'string' && SAFE_ID.test(x)) });
+      // The source item ids (ids only) are kept next to the proposal id, so the admin can find
+      // the inbox item to purge from the inbox repo's history.
+      const sources = Array.isArray(raw.sources) ? [...new Set(raw.sources.filter((x) => typeof x === 'string' && SAFE_ID.test(x)))] : [];
+      out.refused.push({ id, rules, sources });
+      account({ sources });
       return;
     }
     if (errors.length) { out.invalid.push({ id, errors }); return; }

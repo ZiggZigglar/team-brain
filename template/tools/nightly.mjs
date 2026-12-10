@@ -8,14 +8,20 @@
 //   (Claude writes .editor/proposals.json)
 //   verify-workspace  the editor may only have written .editor/proposals.json
 //   validate          check the proposals file and print a summary
-//   apply             apply-proposals (branches, commits, merges, issues)
+//   apply             apply-proposals, locally only (branches, commits, merges); the issues
+//                     and waiting branches are saved for `publish`
 //   finish            stale marking, archive, indexes (guarded), run record, alert file,
 //                     processed.txt (inbox files the workflow deletes), one commit
 //   post              verify-workspace + apply + finish (what the workflow runs)
+//   push              push the default branch (fetch and retry; fails, keeping the inbox,
+//                     when someone else pushed meanwhile)
+//   publish           only after a successful push: push the waiting branches, open the
+//                     issues (and applied markers), add their addresses to the run record
+//                     and push that record update
 //
 // Usage: node nightly.mjs <step> [--root .] [--inbox .inbox] [--work .editor/work]
 //          [--today YYYY-MM-DD] [--push] [--remote origin] [--event <name>] [--now <iso>]
-//          [--editor-outcome success|failure|cancelled|skipped]
+//          [--editor-outcome success|failure|cancelled|skipped] [--branch <default branch>]
 // When GITHUB_OUTPUT is set, gate/editor-config/post also write step outputs there.
 import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync, appendFileSync, cpSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -23,7 +29,7 @@ import { join, relative } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { prescan } from './prescan.mjs';
-import { applyProposals, loadInboxItems } from './apply-proposals.mjs';
+import { applyProposals, loadInboxItems, publishPending, withIssues } from './apply-proposals.mjs';
 import { validateProposals, BAD_PROPOSALS_FILE } from './lib/proposals.mjs';
 import { markStaleRepo } from './stale.mjs';
 import { archiveStruck } from './archive.mjs';
@@ -32,7 +38,8 @@ import { checkTrees } from './guard.mjs';
 import { git, diffCounts } from './lib/git.mjs';
 import { applyDefaults, CONFIG_PATH } from './lib/config.mjs';
 import { loadSettings, resolveToday, parseArgs } from './lib/settings.mjs';
-import { isEditorHour } from './lib/schedule.mjs';
+import { isEditorWindow } from './lib/schedule.mjs';
+import { nextRunName, hasRun, RUNS_DIR, ALERTS_DIR } from './lib/runs.mjs';
 
 export const PROPOSALS_FILE = '.editor/proposals.json';
 const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/@[\]-]{0,127}$/;
@@ -43,6 +50,18 @@ const readJson = (path, fallback) => (existsSync(path) ? JSON.parse(readFileSync
 function writeJson(path, value) {
   mkdirSync(join(path, '..'), { recursive: true });
   writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
+}
+
+/**
+ * Scheduled runs go at 2 or 3 AM company time (3 AM covers a late cron and the spring-forward
+ * night, when 2 AM does not exist), but only once a night: a night that already has a run
+ * record is skipped. Manual runs always go.
+ */
+export function gate(root, { event, timezone, now = new Date(), night }) {
+  if (event === 'workflow_dispatch') return { run: true, message: `Running the nightly editor for ${night} (manual run).` };
+  if (!isEditorWindow(timezone, now)) return { run: false, message: `Not 2 or 3 AM in ${timezone}; skipping.` };
+  if (hasRun(root, night)) return { run: false, message: `The nightly editor already ran for ${night}; skipping.` };
+  return { run: true, message: `Running the nightly editor for ${night}.` };
 }
 
 /** Model, max turns and prompt for the Claude step. Throws on an unsafe model name. */
@@ -101,7 +120,7 @@ export function stepApply(o) {
       const doc = JSON.parse(readFileSync(path, 'utf8'));
       res = applyProposals(o.root, doc, {
         night: o.night, settings: loadSettings(o.root), items: loadInboxItems(itemsDir(o)),
-        env: o.env, push: o.push, remote: o.remote, guard: o.guard,
+        env: o.env, remote: o.remote, guard: o.guard, defer: true,
       });
     } catch (e) {
       if (!(e instanceof SyntaxError) && e.code !== BAD_PROPOSALS_FILE) throw e;
@@ -183,15 +202,18 @@ export function stepFinish(o, applied = readJson(workFile(o, 'apply.json'), { st
     healthy: alerts.length === 0 && (applied.status === 'applied' || applied.status === 'no-proposals'),
   }));
 
-  writeJson(join(o.root, '.editor', 'runs', `${o.night}.json`), record);
+  // A same-night rerun gets its own record (<night>-2.json, ...), never overwriting the first.
+  const name = nextRunName(o.root, o.night);
+  writeJson(join(o.root, RUNS_DIR, name), record);
   const entries = [
     ...quarantined.map((q) => ({ kind: 'quarantined', ...q })),
     ...record.refused.map((r) => ({ kind: 'refused', ...r })),
     ...record.invalid.map((x) => ({ kind: 'invalid', id: x.id, rules: ['invalid-proposal'] })),
     ...alerts,
   ];
-  if (entries.length) writeJson(join(o.root, '.editor', 'alerts', `${o.night}.json`), { night: o.night, entries });
+  if (entries.length) writeJson(join(o.root, ALERTS_DIR, name), { night: o.night, entries });
   mkdirSync(o.work, { recursive: true });
+  writeJson(workFile(o, 'run.json'), { record: `${RUNS_DIR}/${name}`, alerts: `${ALERTS_DIR}/${name}` });
   writeFileSync(workFile(o, 'processed.txt'), processed.length ? `${processed.join('\n')}\n` : '');
 
   const paths = ['.editor/runs', '.editor/alerts', 'departments', 'company', 'INDEX.md'].filter((p) => existsSync(join(o.root, p)));
@@ -200,6 +222,74 @@ export function stepFinish(o, applied = readJson(workFile(o, 'apply.json'), { st
     git(o.root, ['commit', '-q', '-m', `brain: nightly run ${o.night} (${record.status})`], o.env);
   }
   return record;
+}
+
+const defaultBranch = (o) => o.branch ?? git(o.root, ['symbolic-ref', '--short', 'HEAD'], o.env);
+
+/**
+ * Push the default branch. A failed push is retried while the remote tip is still an ancestor
+ * of ours (a passing network problem). When someone else pushed meanwhile (not a fast-forward
+ * any more) nothing is forced and nothing is rebuilt: the run fails, the inbox is kept, and the
+ * next run files the same items again from the new tip (no issue or branch exists yet, so
+ * nothing is filed twice).
+ * @returns {{ status: 'pushed'|'remote-moved'|'push-failed' }}
+ */
+export function stepPush(o, attempts = 3) {
+  const G = (args) => { o.beforeGit?.(args); return git(o.root, args, o.env); };
+  const branch = defaultBranch(o);
+  const remote = o.remote ?? 'origin';
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try { G(['push', '-q', remote, `HEAD:refs/heads/${branch}`]); return { status: 'pushed' }; } catch { /* look at the remote */ }
+    try { G(['fetch', '-q', remote, `+refs/heads/${branch}:refs/remotes/${remote}/${branch}`]); } catch { continue; }
+    try { G(['merge-base', '--is-ancestor', `refs/remotes/${remote}/${branch}`, 'HEAD']); } catch { return { status: 'remote-moved' }; }
+  }
+  return { status: 'push-failed' };
+}
+
+/** Push a commit that only touches .editor/ files; rebasing it onto a moved remote is safe. */
+function pushRecordUpdate(o, attempts = 3) {
+  const G = (args) => git(o.root, args, o.env);
+  const branch = defaultBranch(o);
+  const remote = o.remote ?? 'origin';
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try { G(['push', '-q', remote, `HEAD:refs/heads/${branch}`]); return true; } catch { /* rebase and retry */ }
+    try {
+      G(['fetch', '-q', remote, `+refs/heads/${branch}:refs/remotes/${remote}/${branch}`]);
+      G(['rebase', '-q', `refs/remotes/${remote}/${branch}`]);
+    } catch { try { G(['rebase', '--abort']); } catch { /* not rebasing */ } }
+  }
+  return false;
+}
+
+/**
+ * After the default branch push: waiting branches, issues and applied markers, then the run
+ * record gets the issue addresses (and any publish alerts) in a small extra commit.
+ * @returns {{ status: 'published'|'nothing', healthy: boolean, alerts?: object[], pushed?: boolean }}
+ */
+export function stepPublish(o) {
+  const applied = readJson(workFile(o, 'apply.json'), null);
+  const run = readJson(workFile(o, 'run.json'), null);
+  if (!applied || applied.status !== 'applied' || !applied.pending || !run) return { status: 'nothing', healthy: true };
+  const settings = loadSettings(o.root);
+  const pub = publishPending(o.root, applied.pending, {
+    night: o.night, env: o.env, push: o.push, remote: o.remote, now: o.now, staleDays: settings.thresholds.staleDays,
+  });
+  const recPath = join(o.root, run.record);
+  const rec = withIssues(readJson(recPath, {}), pub);
+  rec.healthy = rec.healthy === true && pub.alerts.length === 0;
+  writeJson(recPath, rec);
+  if (pub.alerts.length) {
+    const alertPath = join(o.root, run.alerts);
+    const file = readJson(alertPath, { night: o.night, entries: [] });
+    writeJson(alertPath, { ...file, entries: [...file.entries, ...pub.alerts] });
+  }
+  git(o.root, ['add', '-A', '--', RUNS_DIR, ...(existsSync(join(o.root, ALERTS_DIR)) ? [ALERTS_DIR] : [])], o.env);
+  let pushed = true;
+  if (git(o.root, ['diff', '--cached', '--name-only'], o.env) !== '') {
+    git(o.root, ['commit', '-q', '-m', `brain: nightly run ${o.night} issues`], o.env);
+    if (o.push) pushed = pushRecordUpdate(o);
+  }
+  return { status: 'published', healthy: rec.healthy && pushed, alerts: pub.alerts, pushed };
 }
 
 function discardNoteEdits(o) {
@@ -243,14 +333,15 @@ function output(pairs) {
 }
 
 function main(argv) {
-  const { positional, flags } = parseArgs(argv, ['root', 'inbox', 'work', 'today', 'remote', 'event', 'now', 'editor-outcome']);
+  const { positional, flags } = parseArgs(argv, ['root', 'inbox', 'work', 'today', 'remote', 'event', 'now', 'editor-outcome', 'branch']);
   const step = positional[0];
   const root = typeof flags.root === 'string' ? flags.root : '.';
   const settings = loadSettings(root);
   const now = typeof flags.now === 'string' ? new Date(flags.now) : new Date();
   const night = resolveToday(flags.today, settings.timezone, now);
   const o = {
-    root, night, push: flags.push === true,
+    root, night, now, push: flags.push === true,
+    branch: typeof flags.branch === 'string' && flags.branch ? flags.branch : undefined,
     inbox: typeof flags.inbox === 'string' ? flags.inbox : join(root, '.inbox'),
     work: typeof flags.work === 'string' ? flags.work : join(root, '.editor', 'work'),
     remote: typeof flags.remote === 'string' ? flags.remote : 'origin',
@@ -259,9 +350,9 @@ function main(argv) {
   const print = (v) => process.stdout.write(`${JSON.stringify(v, null, 2)}\n`);
   switch (step) {
     case 'gate': {
-      const go = flags.event === 'workflow_dispatch' || isEditorHour(settings.timezone, now);
-      output({ run: go });
-      process.stdout.write(go ? `Running the nightly editor for ${night}.\n` : `Not 2 AM in ${settings.timezone}; skipping.\n`);
+      const g = gate(root, { event: flags.event, timezone: settings.timezone, now, night });
+      output({ run: g.run });
+      process.stdout.write(`${g.message}\n`);
       return 0;
     }
     case 'editor-config': {
@@ -274,6 +365,21 @@ function main(argv) {
     case 'verify-workspace': { const r = stepVerifyWorkspace(o); print(r); return r.ok ? 0 : 1; }
     case 'validate': print(stepValidate(o)); return 0;
     case 'apply': { const r = stepApply(o); print({ status: r.status, counts: r.counts }); return 0; }
+    case 'push': {
+      const r = stepPush(o);
+      if (r.status === 'pushed') { process.stdout.write('The default branch was pushed.\n'); return 0; }
+      process.stderr.write(r.status === 'remote-moved'
+        ? 'Someone pushed to the default branch while the editor ran, so tonight\'s changes were not pushed. Nothing was published and the inbox is kept: the next run files these items again from the new tip (or run the workflow by hand now).\n'
+        : 'The default branch could not be pushed (after retries). Nothing was published and the inbox is kept: the next run files these items again.\n');
+      return 1;
+    }
+    case 'publish': {
+      const r = stepPublish(o);
+      output({ healthy: r.healthy });
+      print(r);
+      if (r.pushed === false) { process.stderr.write('The run record update (issue addresses) could not be pushed; the issues were opened.\n'); return 1; }
+      return 0;
+    }
     case 'finish':
     case 'post': {
       const r = step === 'post' ? stepPost(o) : stepFinish(o);
@@ -282,7 +388,7 @@ function main(argv) {
       return 0;
     }
     default:
-      process.stderr.write('Usage: node nightly.mjs <gate|editor-config|prescan|verify-workspace|validate|apply|finish|post> [options]\n');
+      process.stderr.write('Usage: node nightly.mjs <gate|editor-config|prescan|verify-workspace|validate|apply|finish|post|push|publish> [options]\n');
       return 2;
   }
 }
