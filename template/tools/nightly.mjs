@@ -275,8 +275,10 @@ export function stepPublish(o) {
   const run = readJson(workFile(o, 'run.json'), null);
   if (!applied || applied.status !== 'applied' || !applied.pending || !run) return { status: 'nothing', healthy: true };
   const settings = loadSettings(o.root);
+  // The night the changes were applied for (a manual run can cross midnight between steps).
+  const night = typeof applied.night === 'string' ? applied.night : o.night;
   const pub = publishPending(o.root, applied.pending, {
-    night: o.night, env: o.env, push: o.push, remote: o.remote, now: o.now, staleDays: settings.thresholds.staleDays,
+    night, env: o.env, push: o.push, remote: o.remote, now: o.now, staleDays: settings.thresholds.staleDays,
   });
   const recPath = join(o.root, run.record);
   const rec = withIssues(readJson(recPath, {}), pub);
@@ -284,13 +286,13 @@ export function stepPublish(o) {
   writeJson(recPath, rec);
   if (pub.alerts.length) {
     const alertPath = join(o.root, run.alerts);
-    const file = readJson(alertPath, { night: o.night, entries: [] });
+    const file = readJson(alertPath, { night, entries: [] });
     writeJson(alertPath, { ...file, entries: [...file.entries, ...pub.alerts] });
   }
   git(o.root, ['add', '-A', '--', RUNS_DIR, ...(existsSync(join(o.root, ALERTS_DIR)) ? [ALERTS_DIR] : [])], o.env);
   let pushed = true;
   if (git(o.root, ['diff', '--cached', '--name-only'], o.env) !== '') {
-    git(o.root, ['commit', '-q', '-m', `brain: nightly run ${o.night} issues`], o.env);
+    git(o.root, ['commit', '-q', '-m', `brain: nightly run ${night} issues`], o.env);
     if (o.push) pushed = pushRecordUpdate(o);
   }
   return { status: 'published', healthy: rec.healthy && pushed, alerts: pub.alerts, pushed };

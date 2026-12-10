@@ -380,3 +380,15 @@ test('post: duplicate inbox ids are kept, not used, and alerted by id only', () 
   assert.ok(!JSON.stringify(rec).includes('TWIN-TEXT'));
   assert.equal(rec.alerts.filter((a) => a.id === 'dana1').length, 1, 'one alert per duplicate id, no extra unaccounted alerts');
 });
+
+test('publish uses the night the changes were applied for, even after midnight', () => {
+  const fx = fixture();
+  withOrigin(fx);
+  stepPrescan(fx.opts);
+  writeProposals(fx);
+  stepPost(fx.opts);
+  stepPush(fx.opts);
+  stepPublish({ ...fx.opts, night: '2026-12-11', push: true });
+  const bodies = fx.gh.calls().filter((c) => c.argv[0] === 'issue' && c.argv[1] === 'create').map((c) => c.body);
+  assert.ok(bodies.length > 0 && bodies.every((b) => /^night: 2026-12-10$/m.test(b)), JSON.stringify(bodies.map((b) => b.slice(0, 200))));
+});
