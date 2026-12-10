@@ -25,9 +25,10 @@ import { loadSettings, resolveToday, parseArgs } from './lib/settings.mjs';
 import { parseLine, formatFact } from './lib/lines.mjs';
 import { publish } from './lib/publish.mjs';
 import { git } from './lib/git.mjs';
+import { formatNote } from './lib/notes.mjs';
 import {
   viewIssue, editLabels, comment, closeIssue, ensureLabels, marker, authorize, refusalText, actorName,
-  logLine, appendLog, isoNoMs, BRANCH_RE, WINDOW_LABEL,
+  logLine, appendLog, isoNoMs, BRANCH_RE, WINDOW_LABEL, retry,
 } from './lib/approvals.mjs';
 
 const CHANGE_TYPES = new Set(['add', 'supersede', 'stale']);
@@ -69,17 +70,27 @@ function deleteBranch(root, env, m, { push, remote }) {
 }
 
 /** Commit the log line as its own commit, so undoing the change never touches the log. */
-export function commitLog(G, root, { department, date, line }) {
+export function commitLog(G, root, { department, date, line, message = 'brain: log approval' }) {
   const rel = appendLog(root, department, date, line);
   G(['add', '--', rel]);
-  G(['commit', '-q', '-m', 'brain: log approval']);
+  G(['commit', '-q', '-m', message]);
+}
+
+// A new note (the branch added it, the default branch has none): standard header plus the line.
+function newNoteText(m, today) {
+  const base = m.note.split('/').at(-1).replace(/\.md$/, '').replace(/[-_]+/g, ' ');
+  const title = base.charAt(0).toUpperCase() + base.slice(1);
+  return formatNote({
+    meta: { status: 'active', updated: today, description: `Facts about ${base} for ${m.department}.` },
+    body: `# ${title}\n\n${m.line}\n`,
+  });
 }
 
 /**
  * @param {string} root company repo checkout on the default branch
  * @param {{ issue: number, label: string, sender: string, push?: boolean, remote?: string, env?: object,
  *   now?: Date, today?: string, guard?: Function }} o
- * @returns {{ status: string, ... }} one of applied, rejected, superseded, guard-failed,
+ * @returns {{ status: string, ... }} one of applied, rejected, skipped, guard-failed,
  *   not-configured, untrusted-actor, not-pending, ignored-closed, bad-issue, push-failed
  */
 export function handleApproval(root, { issue: n, label, sender, push = false, remote = 'origin', env, now = new Date(), today, guard } = {}) {
@@ -104,8 +115,8 @@ export function handleApproval(root, { issue: n, label, sender, push = false, re
     editLabels(root, env, issue, { remove: [label] });
     return { status: 'bad-issue' };
   }
-  const evidence = branchNote(root, env, m, { push, remote });
-  if (evidence === null || !evidenceOk(m, evidence)) {
+  const evidence = label === 'approved' ? branchNote(root, env, m, { push, remote }) : null;
+  if (label === 'approved' && (evidence === null || !evidenceOk(m, evidence))) {
     comment(root, env, n, 'This issue cannot be approved automatically: the change branch is missing or does not hold the change described here. Nothing was changed.');
     editLabels(root, env, issue, { remove: [label] });
     return { status: 'bad-issue' };
@@ -122,9 +133,9 @@ export function handleApproval(root, { issue: n, label, sender, push = false, re
     });
     if (r.status !== 'rejected') return fail(root, env, n, issue, label, r);
     deleteBranch(root, env, m, { push, remote });
-    comment(root, env, n, `Rejected. The change branch \`${m.branch}\` was deleted and nothing was merged.`);
-    editLabels(root, env, issue, { remove: ['pending-approval'] });
-    closeIssue(root, env, n, 'not planned');
+    retry(() => comment(root, env, n, `Rejected. The change branch \`${m.branch}\` was deleted (if it still existed) and nothing was merged.`));
+    retry(() => editLabels(root, env, issue, { remove: ['pending-approval'] }));
+    retry(() => closeIssue(root, env, n, 'not planned'));
     return { status: 'rejected' };
   }
 
@@ -139,33 +150,34 @@ export function handleApproval(root, { issue: n, label, sender, push = false, re
         try { next = applyChange(text, { type: m.type, target: m.target, line: m.line, reason: 'approved by the champion' }, today); }
         catch { reason = 'The line this change was based on is no longer in the note (it was probably changed or replaced since).'; }
       }
-    } else if (m.type === 'add') next = evidence; // a new note: take the branch's copy
+    } else if (m.type === 'add') next = newNoteText(m, today);
     else reason = 'The note no longer exists.';
     if (reason) {
-      commitLog(G, r, { department: m.department, date: today, line: logIt('superseded') });
-      return { status: 'superseded', reason };
+      commitLog(G, r, { department: m.department, date: today, line: logIt('skipped') });
+      return { status: 'skipped', reason };
     }
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, next);
     G(['add', '--', m.note]);
     G(['commit', '-q', '-m', `brain: ${m.type} in ${m.note} (approved, team-brain: issue #${n})`]);
     const sha = G(['rev-parse', 'HEAD']);
-    commitLog(G, r, { department: m.department, date: today, line: logIt('approved') });
+    commitLog(G, r, { department: m.department, date: today, line: logIt('approved'), message: `brain: log approval of issue #${n} (change commit ${sha})` });
     return { status: 'applied', sha };
   });
   if (r.status === 'guard-failed') return fail(root, env, n, issue, label, r);
 
   deleteBranch(root, env, m, { push, remote });
-  if (r.status === 'superseded') {
-    comment(root, env, n, `${r.reason} The change was not applied. Closing this issue as not planned; the editor will propose again if it is still needed.`);
-    editLabels(root, env, issue, { remove: ['pending-approval'] });
-    closeIssue(root, env, n, 'not planned');
-    return { status: 'superseded' };
+  if (r.status === 'skipped') {
+    retry(() => comment(root, env, n, `${r.reason} The change was not applied. Closing this issue as not planned; the editor will propose again if it is still needed.`));
+    retry(() => editLabels(root, env, issue, { remove: ['pending-approval'] }));
+    retry(() => closeIssue(root, env, n, 'not planned'));
+    return { status: 'skipped' };
   }
   const days = settings.thresholds.undoWindowDays;
-  comment(root, env, n, `${marker('applied', { sha: r.sha, at: isoNoMs(now), note: m.note })}\nApproved and applied to the default branch. You have ${days} days (until ${addDays(today, days)}) to undo it: add the label \`undo\`. No answer means keep.`);
-  editLabels(root, env, issue, { add: [WINDOW_LABEL], remove: ['pending-approval'] });
-  closeIssue(root, env, n, 'completed');
+  // The change is already pushed: the gh steps are retried, and the log commit names the sha.
+  retry(() => comment(root, env, n, `${marker('applied', { sha: r.sha, at: isoNoMs(now), note: m.note })}\nApproved and applied to the default branch. You have ${days} days (until ${addDays(today, days)}) to undo it: add the label \`undo\`. No answer means keep.`));
+  retry(() => editLabels(root, env, issue, { add: [WINDOW_LABEL], remove: ['pending-approval'] }));
+  retry(() => closeIssue(root, env, n, 'completed'));
   return { status: 'applied', sha: r.sha };
 }
 

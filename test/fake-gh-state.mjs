@@ -17,6 +17,7 @@ const [cmd, sub] = argv;
 const issue = (n) => { const i = st.issues.find((x) => x.number === Number(n)); if (!i) { console.error('no such issue ' + n); process.exit(1); } return i; };
 const names = (i) => i.labels.map((l) => l.name);
 let out = '';
+if (st.failOnce && st.failOnce.includes(cmd + ' ' + sub)) { st.failOnce.splice(st.failOnce.indexOf(cmd + ' ' + sub), 1); fs.writeFileSync(statePath, JSON.stringify(st)); console.error('forced one-time failure'); process.exit(1); }
 if (st.failCommands && st.failCommands.includes(cmd + ' ' + sub)) { fs.writeFileSync(statePath, JSON.stringify(st)); console.error('forced failure'); process.exit(1); }
 if (cmd === 'issue' && sub === 'create') {
   const n = st.issues.length + 1;
@@ -29,13 +30,16 @@ if (cmd === 'issue' && sub === 'create') {
   const labels = all('--label');
   out = JSON.stringify(st.issues.filter((i) => (state === 'all' || i.state.toLowerCase() === state) && labels.every((l) => names(i).includes(l)))) + '\\n';
 } else if (cmd === 'issue' && sub === 'comment') {
-  issue(argv[2]).comments.push({ body: bodyOf(), createdAt: st.now });
+  issue(argv[2]).comments.push({ body: bodyOf(), createdAt: st.now, author: { login: process.env.FAKE_GH_USER || 'github-actions' } });
 } else if (cmd === 'issue' && sub === 'close') {
   const i = issue(argv[2]); i.state = 'CLOSED'; i.closeReason = one('--reason') || 'completed';
 } else if (cmd === 'issue' && sub === 'edit') {
   const i = issue(argv[2]);
   for (const l of all('--remove-label')) i.labels = i.labels.filter((x) => x.name !== l);
   for (const l of all('--add-label')) if (!names(i).includes(l)) i.labels.push({ name: l });
+} else if (cmd === 'api') {
+  const m = /issues\\/(\\d+)\\/events/.exec(argv.join(' '));
+  out = JSON.stringify((st.events && st.events[m[1]]) || []) + '\\n';
 } else if (cmd === 'label') {
   // nothing to do
 } else { console.error('fake gh: unsupported ' + argv.join(' ')); process.exit(1); }
@@ -62,6 +66,7 @@ export function installStatefulGh(dir, now = '2026-12-10T08:00:00Z') {
     labels: (n) => state().issues.find((i) => i.number === n).labels.map((l) => l.name).sort(),
     calls: () => state().calls,
     failOn: (...cmds) => update((s) => { s.failCommands = cmds; }),
+    failOnce: (...cmds) => update((s) => { s.failOnce = cmds; }),
     exists: () => existsSync(statePath),
   };
 }

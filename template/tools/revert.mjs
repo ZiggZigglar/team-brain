@@ -4,10 +4,11 @@
 // Which commit is reverted:
 //   - an approved change: the commit whose sha the approval workflow recorded in an
 //     `applied` machine block in an issue comment;
-//   - an auto-merged FYI change: its merge commit `brain: merge brain/<night>/<id>`
-//     (reverted with -m 1).
+//   - an auto-merged FYI change: its merge commit, whose sha the nightly run recorded the same way
+//     (reverted with -m 1). Without a record, the merge is found by its exact subject.
+// Machine blocks count only when the workflow's own login wrote the comment (approvals.botLogin).
 // The sha is never trusted on its own: it must be on the default branch, its message must
-// name this issue (or be the branch merge), and it may touch only the issue's note.
+// name this issue (or be this issue's branch merge), and it may touch only the issue's note.
 //
 // The undo window is config thresholds.undoWindowDays (default 7), measured from the
 // `at` timestamp in the applied block (FYI issues: from the issue's creation time).
@@ -32,20 +33,26 @@ const DAY = 86400000;
 /** Find and verify the commit to revert. Returns { sha, merge } or { error }. */
 function findCommit(root, env, issue, m, applied) {
   const G = (args) => git(root, args, env);
-  let sha, merge = false;
+  let sha;
   if (applied) {
     sha = applied.fields.sha;
     if (!SHA_RE.test(sha ?? '')) return { error: 'the recorded commit is not a valid sha' };
   } else {
+    // No recorded sha (an older FYI issue): find the merge by its FULL subject, never a substring
+    // (brain/<night>/p1 must not match p10).
     if (!BRANCH_RE.test(m.branch ?? '')) return { error: 'the branch name is not valid' };
-    sha = G(['log', '-n', '1', '--format=%H', '--fixed-strings', `--grep=brain: merge ${m.branch}`]);
-    merge = true;
+    const subject = `brain: merge ${m.branch}`;
+    sha = G(['log', '--format=%H%x09%s']).split('\n').map((l) => l.split('\t')).find(([, s]) => s === subject)?.[0] ?? '';
     if (!SHA_RE.test(sha)) return { error: 'the merge commit was not found' };
   }
   try { G(['cat-file', '-e', `${sha}^{commit}`]); G(['merge-base', '--is-ancestor', sha, 'HEAD']); } catch { return { error: 'the commit is not on the default branch' }; }
   const parents = G(['rev-list', '--parents', '-n', '1', sha]).split(' ').length - 1;
-  if (merge !== (parents === 2)) return { error: 'the commit is not the expected kind of commit' };
-  if (!merge && !new RegExp(`team-brain: issue #${issue.number}\\)`).test(G(['log', '-n', '1', '--format=%B', sha]))) {
+  const merge = parents === 2;
+  if (parents !== 1 && !merge) return { error: 'the commit is not the expected kind of commit' };
+  const message = G(['log', '-n', '1', '--format=%B', sha]);
+  if (merge) {
+    if (message.split('\n')[0] !== `brain: merge ${m.branch}`) return { error: 'the merge commit does not belong to this issue' };
+  } else if (!new RegExp(`team-brain: issue #${issue.number}\\)`).test(message)) {
     return { error: 'the commit does not name this issue' };
   }
   const files = G(['diff', '--name-only', `${sha}^1`, sha]).split('\n').filter(Boolean);
@@ -61,6 +68,7 @@ export function handleUndo(root, { issue: n, sender, push = false, remote = 'ori
   const settings = loadSettings(root);
   today ??= resolveToday(undefined, settings.timezone, now);
   const issue = viewIssue(root, env, n);
+  const bot = settings.approvals.botLogin;
 
   const auth = authorize(settings, sender);
   if (!auth.ok) {
@@ -68,7 +76,7 @@ export function handleUndo(root, { issue: n, sender, push = false, remote = 'ori
     if (auth.reason === 'not-allowed') editLabels(root, env, issue, { remove: ['undo'] });
     return { status: auth.reason === 'no-service-account' ? 'not-configured' : 'untrusted-actor' };
   }
-  if (readMarkers(issue.comments, 'reverted').length) {
+  if (readMarkers(issue.comments, 'reverted', bot).length) {
     editLabels(root, env, issue, { remove: ['undo', WINDOW_LABEL] });
     return { status: 'already-undone' };
   }
@@ -85,7 +93,7 @@ export function handleUndo(root, { issue: n, sender, push = false, remote = 'ori
   };
   const m = parseIssueBody(issue.body);
   if (!m || m.type === 'question' || checkNotePath(m.note, m.department)) return bad('the issue does not describe a note change');
-  const applied = readMarkers(issue.comments, 'applied').at(-1) ?? null;
+  const applied = readMarkers(issue.comments, 'applied', bot).at(-1) ?? null;
   if (!applied && !fyi) return bad('no record of the applied commit was found');
 
   const startedAt = new Date(applied ? applied.fields.at : issue.createdAt).getTime();

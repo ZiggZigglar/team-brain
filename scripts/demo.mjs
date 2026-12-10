@@ -73,7 +73,7 @@ export function runDemo({ quiet = false, keep = false } = {}) {
     say(`   From the real git diff: ${c.added} facts added, ${c.superseded} struck and replaced, ${c.staleMarked} marked stale by the editor, ${c.housekeepingStaleMarked} marked stale for age.`);
     say(`   Refused by the editor: ${c.refused} (ids: ${record.refused.map((r) => r.id).join(', ') || 'none'}; text not shown). Quarantined: ${c.quarantined}.`);
     const ghCalls = gh.calls();
-    const issueCalls = ghCalls.filter((x) => x.argv[0] === 'issue');
+    const issueCalls = ghCalls.filter((x) => x.argv[0] === 'issue' && x.argv[1] === 'create');
     say(`7. GitHub (fake gh, recorded only): ${issueCalls.length} issues would be opened.`);
     say(`   Inbox files the workflow would delete: ${record.processed.length}.`);
     say();

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { handleApproval } from '../template/tools/approval.mjs';
 import { runSweep } from '../template/tools/sweep.mjs';
 import { readMarkers } from '../template/tools/lib/approvals.mjs';
-import { setup, addLabel, opts, BOT, daysLater, NOW } from './approval-fixture.mjs';
+import { setup, addLabel, opts, BOT, daysLater } from './approval-fixture.mjs';
 import { get } from './helpers.mjs';
 
 const todayAt = (n) => daysLater(n).toISOString().slice(0, 10);
@@ -21,7 +21,7 @@ test('undo window: kept (label removed) at exactly 7 days, not before', () => {
   assert.deepEqual(early.kept, []);
   assert.ok(fx.gh.labels(2).includes('undo-window'));
   const r = sweep(fx, 7);
-  assert.deepEqual(r.kept, [2]);
+  assert.deepEqual(r.kept.sort(), [1, 2]);
   assert.ok(!fx.gh.labels(2).includes('undo-window'));
   assert.match(fx.gh.issue(2).comments.at(-1).body, /kept/i);
   assert.deepEqual(sweep(fx, 8).kept, [], 'nothing left to do the next day');
@@ -52,7 +52,6 @@ test('timeout leaves questions and FYI issues alone', () => {
   const r = sweep(fx, 60);
   assert.deepEqual(r.timedOut.map((t) => t.issue), [2]);
   assert.ok(!fx.gh.labels(1).includes('timed-out') && !fx.gh.labels(3).includes('timed-out'));
-  assert.ok(NOW);
 });
 
 test('a timed out issue can still be approved afterwards', () => {
@@ -61,4 +60,41 @@ test('a timed out issue can still be approved afterwards', () => {
   addLabel(fx.gh, 2, 'approved');
   const r = handleApproval(fx.root, { issue: 2, label: 'approved', sender: BOT, ...opts(fx), now: daysLater(31), today: todayAt(31) });
   assert.equal(r.status, 'applied');
+});
+
+test('undo window end also closes the still-open FYI issue', () => {
+  const fx = setup();
+  assert.equal(fx.gh.issue(1).state, 'OPEN');
+  sweep(fx, 6);
+  assert.equal(fx.gh.issue(1).state, 'OPEN');
+  assert.deepEqual(sweep(fx, 7).kept.includes(1), true);
+  assert.equal(fx.gh.issue(1).state, 'CLOSED');
+  assert.ok(!fx.gh.labels(1).includes('undo-window'));
+});
+
+test('sweep picks up labels whose workflow run was dropped (approved, rejected, undo)', () => {
+  const fx = setup();
+  addLabel(fx.gh, 2, 'approved'); // added by the service account; the workflow never ran
+  const r = sweep(fx, 0);
+  assert.deepEqual(r.reprocessed.map((x) => [x.issue, x.label, x.status]), [[2, 'approved', 'applied']]);
+  assert.ok(fx.showOrigin('departments/finance/billing.md').includes('second sign-off'));
+  addLabel(fx.gh, 2, 'undo');
+  assert.deepEqual(sweep(fx, 0).reprocessed.map((x) => [x.issue, x.label, x.status]), [[2, 'undo', 'undone']]);
+  assert.deepEqual(sweep(fx, 0).reprocessed, [], 'nothing left to do');
+});
+
+test('sweep honors only labels added by an allowed actor', () => {
+  const fx = setup();
+  addLabel(fx.gh, 2, 'rejected', 'mallory-x');
+  const r = sweep(fx, 0);
+  assert.deepEqual(r.reprocessed.map((x) => x.status), ['untrusted-actor']);
+  assert.equal(fx.gh.issue(2).state, 'OPEN');
+  assert.ok(!fx.gh.labels(2).includes('rejected'));
+});
+
+test('a failed log commit stops the sweep before any timed-out label is set', () => {
+  const fx = setup();
+  const guard = () => ({ ok: false, violations: [{ type: 'shrunk' }] });
+  assert.throws(() => sweep(fx, 30, { guard }), /log/i);
+  assert.ok(!fx.gh.labels(2).includes('timed-out'));
 });

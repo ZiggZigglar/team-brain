@@ -27,8 +27,13 @@ permissions:
   contents: write
   issues: write
 
+# One queue per issue. GitHub keeps only one running and one pending run per group, so a
+# single shared group would silently drop the third label arriving close together. Pushes to
+# the default branch from different issues are made safe by the push retry in tools/lib/publish.mjs.
+# A run that still gets lost or fails is picked up by the daily sweep (it re-processes issues
+# that still carry approved, rejected or undo).
 concurrency:
-  group: team-brain-approval
+  group: team-brain-approval-${{ github.event.issue.number }}
   cancel-in-progress: false
 
 jobs:

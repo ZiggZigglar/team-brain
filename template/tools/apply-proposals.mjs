@@ -18,6 +18,7 @@ import { parseInboxItem } from './lib/inbox.mjs';
 import { validateProposals, mustWait } from './lib/proposals.mjs';
 import { formatIssueBody, issueTitle } from './lib/issue-body.mjs';
 import { git, run, diffCounts } from './lib/git.mjs';
+import { marker, comment, isoNoMs } from './lib/approvals.mjs';
 import { checkTrees } from './guard.mjs';
 import { loadSettings, resolveToday, parseArgs } from './lib/settings.mjs';
 
@@ -26,6 +27,7 @@ const LABEL_INFO = {
   'pending-approval': ['FBCA04', 'Waits for the department champion'],
   conflict: ['D93F0B', 'Disagrees with an existing fact'],
   fyi: ['0E8A16', 'Already merged; for your information'],
+  'undo-window': ['C5DEF5', 'Merged; the champion can still undo this'],
 };
 
 /**
@@ -79,7 +81,7 @@ function newNote(p, night) {
 
 function labelsFor(p, waits, isQuestion) {
   const l = [`dept:${p.department}`];
-  if (!isQuestion) l.push(waits ? 'pending-approval' : 'fyi');
+  if (!isQuestion) l.push(...(waits ? ['pending-approval'] : ['fyi', 'undo-window']));
   if (p.conflict) l.push('conflict');
   return l;
 }
@@ -132,9 +134,9 @@ const summary = (c, extra = {}) => ({
  * @param {string} repoRoot
  * @param {object} doc parsed proposals JSON
  * @param {{ night: string, settings?: object, items?: object, dryRun?: boolean, push?: boolean,
- *   remote?: string, env?: object, guard?: Function }} options
+ *   remote?: string, env?: object, guard?: Function, now?: Date }} options
  */
-export function applyProposals(repoRoot, doc, { night, settings = loadSettings(repoRoot), items, dryRun = false, push = false, remote = 'origin', env, guard = checkTrees } = {}) {
+export function applyProposals(repoRoot, doc, { night, settings = loadSettings(repoRoot), items, dryRun = false, push = false, remote = 'origin', env, guard = checkTrees, now = new Date() } = {}) {
   const validated = validateProposals(doc, { night, repoRoot, settings, items });
   const plan = planNight(validated, { night, settings });
   const counts = {
@@ -190,8 +192,12 @@ export function applyProposals(repoRoot, doc, { night, settings = loadSettings(r
       G(['commit', '-q', '-m', `brain: ${c.type} in ${c.note} (${c.id})`]);
       const diff = diffCounts(G(['diff', '--unified=0', parent, c.branch, '--', 'departments', 'company']));
       G(['checkout', '-q', defaultBranch]);
-      if (!c.waits) G(['merge', '-q', '--no-ff', '-m', `brain: merge ${c.branch}`, c.branch]);
-      done.push({ c, diff });
+      let mergeSha = null;
+      if (!c.waits) {
+        G(['merge', '-q', '--no-ff', '-m', `brain: merge ${c.branch}`, c.branch]);
+        mergeSha = G(['rev-parse', 'HEAD']);
+      }
+      done.push({ c, diff, mergeSha });
     }
     if (!failed) {
       const res = guard(baseSnap, repoRoot);
@@ -230,12 +236,21 @@ export function applyProposals(repoRoot, doc, { night, settings = loadSettings(r
   const tmpBodies = mkdtempSync(join(tmpdir(), 'tb-issue-'));
   const issues = new Map();
   try {
+    const shaOf = new Map(done.map((d) => [d.c.id, d.mergeSha]));
     for (const c of all) {
       const file = join(tmpBodies, `${c.id}.md`);
       writeFileSync(file, issueBody(c, night, staleDays));
       try {
         const out = run('gh', ['issue', 'create', '--title', c.title, '--body-file', file, ...c.labels.flatMap((l) => ['--label', l])], { cwd: repoRoot, env });
-        issues.set(c.id, out.split('\n').pop().trim() || null);
+        const url = out.split('\n').pop().trim() || null;
+        issues.set(c.id, url);
+        // Merged changes record their merge commit, so undo reverts exactly that commit.
+        const num = /\/issues\/(\d+)$/.exec(url ?? '')?.[1];
+        if (shaOf.get(c.id) && num) {
+          try {
+            comment(repoRoot, env, num, `${marker('applied', { sha: shaOf.get(c.id), at: isoNoMs(now), note: c.note })}\nAlready merged by the nightly editor. Add the label \`undo\` within the undo window to revert it.`);
+          } catch { alerts.push({ kind: 'issue-failed', id: c.id, rules: ['gh-issue-comment'] }); }
+        }
       } catch {
         issues.set(c.id, null);
         alerts.push({ kind: 'issue-failed', id: c.id, rules: ['gh-issue-create'] });

@@ -116,7 +116,7 @@ test('loadConfig reports missing and unparseable files', () => {
 
 test('approvals default to no service account and no extra admins', () => {
   const c = applyDefaults(minimal);
-  assert.deepEqual(c.approvals, { serviceAccount: '', admins: [] });
+  assert.deepEqual(c.approvals, { serviceAccount: '', admins: [], botLogin: 'github-actions' });
   assert.deepEqual(validateConfig(c), []);
 });
 
@@ -129,4 +129,9 @@ test('approvals: valid logins pass, odd ones are named in the error', () => {
   assert.ok(errors.some((e) => e.includes('approvals.serviceAccount')));
   assert.ok(errors.some((e) => e.includes('approvals.admins[1]')));
   assert.ok(validateConfig(applyDefaults({ ...minimal, approvals: 'x' })).some((e) => e.includes('approvals must be an object')));
+});
+
+test('approvals.botLogin can be overridden (GitHub App token) and is validated', () => {
+  assert.deepEqual(validateConfig(applyDefaults({ ...minimal, approvals: { botLogin: 'my-app[bot]' } })), []);
+  assert.ok(validateConfig(applyDefaults({ ...minimal, approvals: { botLogin: 'not a login' } })).some((e) => e.includes('approvals.botLogin')));
 });

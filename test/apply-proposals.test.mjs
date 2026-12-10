@@ -49,7 +49,7 @@ test('dry run prints the plan and makes no git or gh calls', () => {
   assert.equal(r.status, 'dry-run');
   assert.deepEqual(r.plan.branches, ['brain/2026-12-10/p1', 'brain/2026-12-10/p3']);
   assert.deepEqual(r.plan.issues.map((i) => [i.title, i.labels, i.branch]), [
-    ['[sales] Update a fact in pricing.md', ['dept:sales', 'fyi'], 'brain/2026-12-10/p1'],
+    ['[sales] Update a fact in pricing.md', ['dept:sales', 'fyi', 'undo-window'], 'brain/2026-12-10/p1'],
     ['[finance] Add a fact to billing.md', ['dept:finance', 'pending-approval'], 'brain/2026-12-10/p3'],
     ['[sales] Question about pricing.md', ['dept:sales', 'conflict'], null],
   ]);
@@ -79,16 +79,16 @@ test('applies changes: branches, commits, auto-merge, issues with labels, counts
   assert.notEqual(g(fx.root, 'rev-parse', 'main'), base);
 
   const calls = fx.gh.calls();
-  const issues = calls.filter((c) => c.argv[0] === 'issue');
+  const issues = calls.filter((c) => c.argv[0] === 'issue' && c.argv[1] === 'create');
   const labelsOf = (c) => c.argv.flatMap((a, i) => (c.argv[i - 1] === '--label' ? [a] : []));
   const titleOf = (c) => c.argv[c.argv.indexOf('--title') + 1];
   assert.deepEqual(issues.map((c) => [titleOf(c), labelsOf(c)]), [
-    ['[sales] Update a fact in pricing.md', ['dept:sales', 'fyi']],
+    ['[sales] Update a fact in pricing.md', ['dept:sales', 'fyi', 'undo-window']],
     ['[finance] Add a fact to billing.md', ['dept:finance', 'pending-approval']],
     ['[sales] Question about pricing.md', ['dept:sales', 'conflict']],
   ]);
   const labelCreates = calls.filter((c) => c.argv[0] === 'label').map((c) => c.argv[2]).sort();
-  assert.deepEqual(labelCreates, ['conflict', 'dept:finance', 'dept:sales', 'fyi', 'pending-approval']);
+  assert.deepEqual(labelCreates, ['conflict', 'dept:finance', 'dept:sales', 'fyi', 'pending-approval', 'undo-window']);
   const b1 = parseIssueBody(issues[0].body);
   assert.equal(b1.branch, 'brain/2026-12-10/p1');
   assert.equal(b1.waits, false);
@@ -98,7 +98,7 @@ test('applies changes: branches, commits, auto-merge, issues with labels, counts
   assert.equal(q.line, FEE_BOT);
 
   assert.deepEqual(r.counts, { added: 2, superseded: 1, staleMarked: 0, questions: 1, refused: 1, invalid: 0, merged: 1, waiting: 1 });
-  assert.equal(r.changes[0].issue, 'https://github.example/bluebird/brain/issues/6');
+  assert.equal(r.changes[0].issue, 'https://github.example/bluebird/brain/issues/7');
   assert.deepEqual(r.refused, [{ id: 'odd1', rules: ['editor-refused'] }]);
 });
 
@@ -112,13 +112,25 @@ test('refused item text is never echoed in gh calls or the result', () => {
   assert.deepEqual(r.refused, [{ id: 'odd1', rules: ['editor-refused'] }, { id: 'p5', rules: ['card-number'] }]);
 });
 
+test('an auto-merged change gets an applied marker with its merge commit sha on its FYI issue', () => {
+  const fx = makeRepo();
+  const res = apply(fx);
+  const comments = fx.gh.calls().filter((c) => c.argv[0] === 'issue' && c.argv[1] === 'comment');
+  assert.equal(comments.length, 1, 'only merged changes get a marker; waiting ones and questions do not');
+  assert.equal(comments[0].argv[2], res.changes[0].issue.split('/').at(-1));
+  const m = /<!-- team-brain-applied\nsha: ([0-9a-f]{40})\nat: (\S+)\nnote: (\S+)\n-->/.exec(comments[0].body);
+  assert.ok(m, comments[0].body);
+  assert.equal(m[1], g(fx.root, 'rev-list', '-n', '1', '--merges', 'main'));
+  assert.equal(m[3], 'departments/sales/pricing.md');
+});
+
 test('30-day rule end to end: day 29 waits, day 30 and 31 merge', () => {
   for (const [added, label] of [['2026-11-11', 'pending-approval'], ['2026-11-10', 'fyi'], ['2026-11-09', 'fyi']]) {
     const fx = makeRepo({ salesAdded: added });
     const doc = { night: NIGHT, proposals: [PROPOSALS.proposals[0]] };
     const r = apply(fx, doc);
     assert.equal(r.changes[0].waits, label === 'pending-approval', added);
-    const issue = fx.gh.calls().find((c) => c.argv[0] === 'issue');
+    const issue = fx.gh.calls().find((c) => c.argv[0] === 'issue' && c.argv[1] === 'create');
     assert.ok(issue.argv.includes(label), added);
   }
 });

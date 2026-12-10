@@ -22,9 +22,9 @@ test('offline dry run on the sample company: expected plan, branches, issues and
     assert.deepEqual(r.validation.invalid, []);
     assert.deepEqual(r.plan.branches, ['brain/2026-12-10/p1', 'brain/2026-12-10/p4', 'brain/2026-12-10/p5', 'brain/2026-12-10/p6']);
 
-    const issues = r.ghCalls.filter((c) => c.argv[0] === 'issue');
+    const issues = r.ghCalls.filter((c) => c.argv[0] === 'issue' && c.argv[1] === 'create');
     assert.deepEqual(issues.map((c) => [titleOf(c), labelsOf(c)]), [
-      ['[sales] Update a fact in pricing.md', ['dept:sales', 'fyi']],
+      ['[sales] Update a fact in pricing.md', ['dept:sales', 'fyi', 'undo-window']],
       ['[support] Update a fact in hours.md', ['dept:support', 'pending-approval', 'conflict']],
       ['[finance] Add a fact to billing.md', ['dept:finance', 'pending-approval']],
       ['[finance] Mark a fact stale in billing.md', ['dept:finance', 'pending-approval']],

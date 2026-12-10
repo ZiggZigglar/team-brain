@@ -2,7 +2,7 @@
 // config when one exists, else the defaults. Never throws on a missing or odd config.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { CONFIG_PATH, DEFAULT_THRESHOLDS, LOGIN } from './config.mjs';
+import { CONFIG_PATH, DEFAULT_THRESHOLDS, LOGIN, BOT_LOGIN, DEFAULT_BOT_LOGIN } from './config.mjs';
 import { isValidTimezone, isIsoDate, todayIn } from './dates.mjs';
 
 export function loadSettings(repoRoot = '.') {
@@ -22,6 +22,7 @@ export function loadSettings(repoRoot = '.') {
   const a = raw && typeof raw.approvals === 'object' && raw.approvals ? raw.approvals : {};
   const approvals = {
     serviceAccount: typeof a.serviceAccount === 'string' && LOGIN.test(a.serviceAccount) ? a.serviceAccount : '',
+    botLogin: typeof a.botLogin === 'string' && BOT_LOGIN.test(a.botLogin) ? a.botLogin : DEFAULT_BOT_LOGIN,
     admins: Array.isArray(a.admins) ? a.admins.filter((x) => typeof x === 'string' && LOGIN.test(x)) : [],
   };
   return { thresholds, timezone, departments, allowContactEmails, approvals };

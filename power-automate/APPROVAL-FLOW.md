@@ -9,7 +9,8 @@ not confirm from the docs, so check it in your own tenant before relying on it.
 
 ## What costs money, plainly
 
-- GitHub connector: **Standard** tier, no premium licence needed.
+- GitHub connector: **Standard** tier, so no premium licence is needed. (Standard connectors still
+  need a Microsoft 365 plan that includes Power Automate.)
   https://learn.microsoft.com/en-us/connectors/github/ (page dated 2026-04-28)
 - Standard approvals connector: **Standard**. https://learn.microsoft.com/en-us/connectors/approvals/
 - Microsoft Forms connector: **Standard**. https://learn.microsoft.com/en-us/connectors/microsoftforms/
@@ -58,49 +59,75 @@ Trigger: **Recurrence**, every 15 minutes.
    action offers one (verify), else use **Get all issues of a repository** and filter below.
 2. **Filter array**: keep issues whose label names contain `pending-approval` and do not contain
    `approval-sent` and do not contain `timed-out`.
-3. **Apply to each** kept issue:
-   1. **Update an Issue**: labels = the issue's current labels plus `approval-sent`. Do this
-      first, so a slow champion is never asked twice.
-   2. **Compose** a department map (edit it when a champion changes), for example
+3. **Claim first, ask second.** Waiting for an answer inside a plain "Apply to each" holds up the
+   rest of the batch (the loop is sequential by default) and a later run could ask twice. So use
+   two loops:
+   - **Loop A, claim** (fast, no waiting). Apply to each kept issue: **Get a particular issue**
+     (fresh copy). If its labels already contain `approval-sent`, skip it (another run took it).
+     Otherwise **Update an Issue** with labels = its current labels plus `approval-sent`, and
+     **Append to array variable** `claimed` with the issue number, title, URL and department.
+   - **Loop B, ask** over `claimed` only (never over the first list), so an issue is asked about
+     by exactly the run that claimed it. Make it **concurrent**: in the loop's settings turn on
+     *Concurrency control* (for example 20) so a slow champion does not block the others.
+     (Alternative: one child flow per issue, called with **Run a Child Flow**; (verify) that your
+     plan allows child flows, which need the flows to live in a solution.)
+   Inside Loop B, for each claimed issue:
+   1. **Compose** a department map (edit it when a champion changes), for example
       `{"sales":"jane@bluebird.example","finance":"sam@bluebird.example"}`. The department comes
       from the issue label `dept:<name>`.
-   3. **Start and wait for an approval** (Approvals), type **Approve/Reject - First to respond**.
+   2. **Start and wait for an approval** (Approvals), type **Approve/Reject - First to respond**.
       Title: the issue title. Assigned to: the champion email from the map. Item link: the issue
       URL. Details: "Open the issue to read the change." (Markdown is supported in details.)
       Set the timeout to 28 days (ISO `P28D`). The repo's daily sweep also labels issues
       `timed-out` after 28 days; that is the record the weekly digest uses.
-   4. **Condition** on the outcome. If `Approve`: **Update an Issue** with labels = current
-      labels plus `approved`. If `Reject`: plus `rejected`. (Approval responses are
-      case-sensitive: "Approve", "Reject".) Read the current labels again just before this step,
-      because Update an Issue replaces the whole list.
+   3. **Condition** on the outcome. If `Approve`: **Get a particular issue** (fresh labels), then
+      **Update an Issue** with labels = current labels plus `approved`. If `Reject`: plus
+      `rejected`. (Approval responses are case-sensitive: "Approve", "Reject".) Update an Issue
+      replaces the whole list, so never send the labels you read at the start of the run.
+4. Set the trigger's *Concurrency control* to 1 if the setting is offered, so two polling runs
+   never overlap. (verify)
 
 Because the label is added by `bluebird-flow`, GitHub starts `approval.yml`, which merges the
 change (or deletes the branch), closes the issue and writes a log line.
 
 ## Flow 2: keep or undo (after the merge)
 
-After a change lands, the issue gets the label `undo-window` and is closed. Seven days later
-the daily sweep removes the label. No answer means **Keep**.
+Every merged change has the label `undo-window`: approved changes get it when the approval
+workflow lands them (the issue is closed), and the nightly editor puts it on the FYI issue of a
+change it merged itself (that issue stays open). Seven days later the daily sweep removes the
+label and closes an open FYI issue. No answer means **Keep**.
 
-Trigger: **Recurrence**, every 15 minutes.
+Trigger: **Recurrence**, every 15 minutes. Same claim-then-ask shape as Flow 1:
 
-1. **Find issues by state and keyword**: state `closed` (and the auto-merged FYI issues, which are
-   open with label `fyi`; include them if you want a Keep/Undo prompt for those too).
+1. **Find issues by state and keyword**: state `all` if offered (else run it twice, open and
+   closed).
 2. **Filter array**: labels contain `undo-window` and do not contain `undo-asked`.
-3. **Apply to each**: **Update an Issue** (add label `undo-asked`), then **Start and wait for an
-   approval** with approval type **Custom Responses - Wait for one response**, responses `Keep`
-   and `Undo`, timeout `P7D`. If the answer is `Undo`, **Update an Issue** with labels = current
-   labels plus `undo`. `Keep` or a timeout: do nothing.
+3. **Loop A, claim**: for each, **Get a particular issue**; skip it if it already has
+   `undo-asked`; else **Update an Issue** with labels = current labels plus `undo-asked` and
+   append it to `claimed`.
+4. **Loop B, ask** (concurrent), over `claimed` only: **Start and wait for an approval** with
+   approval type **Custom Responses - Wait for one response**, responses `Keep` and `Undo`,
+   timeout `P7D`. If the answer is `Undo`: **Get a particular issue** (fresh labels), then
+   **Update an Issue** with labels = current labels plus `undo`. `Keep` or a timeout: do nothing.
 
 `undo` starts `approval.yml`, which reverts exactly the commit it recorded in an issue comment,
 adds a log line and comments on the issue. If the note was edited by hand afterwards, the revert
 may conflict; the issue then gets a comment asking an admin to fix it by hand.
 
+## If a workflow run is lost
+
+GitHub keeps only one running and one waiting run per concurrency group, so `approval.yml` uses
+one queue per issue (labels on different issues never push each other out). A run can still fail.
+The daily sweep re-processes every open issue that still carries `approved` or `rejected`, and
+every issue that still carries `undo`. It reads who added the label from the issue events, so a
+label added by a stranger is still refused. A finished issue is closed (or loses the label), so
+nothing is done twice. This only works once `approvals.serviceAccount` is set.
+
 ## Which clocks the repo uses
 
 - Timeout (28 days): from the issue's creation time (that is when the approval was requested).
 - Undo window (7 days): from the `at` timestamp in the "Approved and applied" comment; for
-  auto-merged FYI issues, from the issue's creation time.
+  auto-merged FYI issues, from the `at` in the comment the nightly run posts with the merge commit sha.
 - Both numbers come from `.team-brain/config.json` thresholds (`approvalTimeoutDays`,
   `undoWindowDays`). If you change them, change the flow timeouts to match.
 

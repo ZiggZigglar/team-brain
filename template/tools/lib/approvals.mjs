@@ -4,6 +4,7 @@ import { mkdtempSync, writeFileSync, rmSync, mkdirSync, existsSync, readFileSync
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { run } from './git.mjs';
+import { DEFAULT_BOT_LOGIN } from './config.mjs';
 
 export const WINDOW_LABEL = 'undo-window';
 export const TIMED_OUT_LABEL = 'timed-out';
@@ -20,7 +21,7 @@ function normalize(i) {
   return {
     number: i.number, title: i.title, body: i.body ?? '', open: String(i.state).toUpperCase() === 'OPEN',
     createdAt: i.createdAt, labels: names(i.labels),
-    comments: (i.comments ?? []).map((c) => ({ body: c.body ?? '', createdAt: c.createdAt })),
+    comments: (i.comments ?? []).map((c) => ({ body: c.body ?? '', createdAt: c.createdAt, author: c.author?.login ?? '' })),
   };
 }
 const FIELDS = 'number,title,body,state,createdAt,labels,comments';
@@ -72,11 +73,16 @@ export function marker(kind, fields) {
   return [`<!-- team-brain-${kind}`, ...lines, '-->'].join('\n');
 }
 
-/** All blocks of one kind in a list of comments, oldest first: [{ fields, createdAt }]. */
-export function readMarkers(comments, kind) {
+/**
+ * All blocks of one kind in a list of comments, oldest first: [{ fields, createdAt }].
+ * Only comments written by the workflow's own login (`trusted`, config approvals.botLogin,
+ * default github-actions) count: anyone else can type a machine block into a comment.
+ */
+export function readMarkers(comments, kind, trusted = DEFAULT_BOT_LOGIN) {
   const open = `<!-- team-brain-${kind}\n`;
   const out = [];
   for (const c of comments) {
+    if ((typeof c.author === 'string' ? c.author : c.author?.login) !== trusted) continue;
     const start = c.body.indexOf(open);
     if (start === -1) continue;
     const end = c.body.indexOf('-->', start);
@@ -145,3 +151,23 @@ export function appendLog(root, department, date, line) {
 }
 
 export const isoNoMs = (d) => d.toISOString().replace(/\.\d+Z$/, 'Z');
+
+/** Run `fn`, trying again (up to 3 times in all) when it throws. Rethrows the last error. */
+export function retry(fn, tries = 3) {
+  let last;
+  for (let i = 0; i < tries; i++) {
+    try { return fn(); } catch (e) { last = e; }
+  }
+  throw last;
+}
+
+/**
+ * Who added the latest `label` on an issue (from the issue events). Returns a login or null.
+ * Uses `gh api`, which fills {owner} and {repo} from the checkout.
+ */
+export function labelActor(root, env, n, label) {
+  const out = run('gh', ['api', '--paginate', `repos/{owner}/{repo}/issues/${n}/events`], { cwd: root, env });
+  const events = JSON.parse((out || '[]').replace(/\]\s*\[/g, ','));
+  const hit = events.filter((e) => e.event === 'labeled' && e.label?.name === label).at(-1);
+  return hit?.actor?.login ?? null;
+}

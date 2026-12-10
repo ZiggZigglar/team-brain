@@ -12,7 +12,7 @@ Read 2026-12-10 from Microsoft Learn; items marked "(verify)" were not confirmed
 - The GitHub connector has **no "create file" action**, and the HTTP action that could call the
   GitHub files API is **Premium**. So this guide uses the Standard action
   **Create a repository dispatch event (Preview)**, and a small workflow in the inbox repo writes
-  the file. No premium licence needed. (verify) the action is still listed in your tenant.
+  the file. No premium licence is needed (Standard connectors still need a Microsoft 365 plan that includes Power Automate). (verify) the action is still listed in your tenant.
 
 ## Security rules (read first)
 

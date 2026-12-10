@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-// Daily sweep (run by .github/workflows/sweep.yml). No AI. Two jobs:
+// Daily sweep (run by .github/workflows/sweep.yml). No AI. Three jobs:
 //
+//   0. Re-run labels that never got processed (a dropped or failed workflow run).
 //   1. Undo window: an `undo-window` issue older than thresholds.undoWindowDays (7) loses
-//      the label. No answer means Keep. Age is measured from the `at` timestamp in the
+//      the label (and an open FYI issue is closed). No answer means Keep. Age is measured from the `at` timestamp in the
 //      issue's `applied` comment block (falls back to the issue's creation time).
 //   2. Approval timeout: an open `pending-approval` issue older than
 //      thresholds.approvalTimeoutDays (28) gets the label `timed-out`, a comment with a
@@ -12,59 +13,97 @@
 //
 // Safe to run twice: kept issues lose the label once, timed-out issues are skipped.
 // Usage: node sweep.mjs [--push] [--remote origin] [--today D] [--now ISO] [--out file]
-import { writeFileSync } from 'node:fs';
+import { writeFileSync, existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseIssueBody } from './lib/issue-body.mjs';
 import { loadSettings, resolveToday, parseArgs } from './lib/settings.mjs';
 import { publish } from './lib/publish.mjs';
 import { git } from './lib/git.mjs';
-import { commitLog } from './approval.mjs';
+import { commitLog, handleApproval } from './approval.mjs';
+import { handleUndo } from './revert.mjs';
 import {
-  listIssues, editLabels, comment, ensureLabels, marker, readMarkers, actorName, logLine, isoNoMs,
+  listIssues, editLabels, comment, closeIssue, ensureLabels, marker, readMarkers, actorName, logLine, logPath, isoNoMs, labelActor,
   WINDOW_LABEL, TIMED_OUT_LABEL,
 } from './lib/approvals.mjs';
 
 const DAY = 86400000;
 
-/** @returns {{ kept: number[], timedOut: { issue: number, department: string, note: string }[] }} */
+/**
+ * @returns {{ kept: number[], timedOut: { issue: number, department: string, note: string }[],
+ *   reprocessed: { issue: number, label: string, status: string }[] }}
+ */
 export function runSweep(root, { push = false, remote = 'origin', env, now = new Date(), today, guard } = {}) {
   const settings = loadSettings(root);
   today ??= resolveToday(undefined, settings.timezone, now);
   const { undoWindowDays, approvalTimeoutDays } = settings.thresholds;
+  const bot = settings.approvals.botLogin;
   ensureLabels(root, env, [WINDOW_LABEL, TIMED_OUT_LABEL]);
+  const common = { push, remote, env, now, today, guard };
 
+  // 0. Labels whose workflow run was dropped or failed (GitHub keeps only one queued run per
+  //    concurrency group, and a run can fail). The actor comes from the label event, so a label
+  //    added by a stranger is still refused. Nothing to do until approvals are configured.
+  const reprocessed = [];
+  if (settings.approvals.serviceAccount) {
+    for (const label of ['approved', 'rejected']) {
+      for (const issue of listIssues(root, env, { state: 'open', label })) {
+        const actor = labelActor(root, env, issue.number, label);
+        if (!actor) continue;
+        const r = handleApproval(root, { ...common, issue: issue.number, label, sender: actor });
+        reprocessed.push({ issue: issue.number, label, status: r.status });
+      }
+    }
+    for (const issue of listIssues(root, env, { state: 'all', label: 'undo' })) {
+      const actor = labelActor(root, env, issue.number, 'undo');
+      if (!actor) continue;
+      const r = handleUndo(root, { ...common, issue: issue.number, sender: actor });
+      reprocessed.push({ issue: issue.number, label: 'undo', status: r.status });
+    }
+  }
+
+  // 1. Undo windows that ended: no answer means Keep. Open FYI issues are closed too.
   const kept = [];
   for (const issue of listIssues(root, env, { state: 'all', label: WINDOW_LABEL })) {
-    const applied = readMarkers(issue.comments, 'applied').at(-1);
+    const applied = readMarkers(issue.comments, 'applied', bot).at(-1);
     const start = new Date(applied ? applied.fields.at : issue.createdAt).getTime();
     if (!Number.isFinite(start) || now.getTime() < start + undoWindowDays * DAY) continue;
     comment(root, env, issue.number, `The ${undoWindowDays} day undo window has ended, so this change is kept.`);
     editLabels(root, env, issue, { remove: [WINDOW_LABEL] });
+    if (issue.open && issue.labels.includes('fyi')) closeIssue(root, env, issue.number, 'completed');
     kept.push(issue.number);
   }
 
-  const timedOut = [];
+  // 2. Approvals that waited too long. The log line is committed first; the labels follow, so a
+  //    failed log stops the sweep with nothing marked. A rerun skips lines that are already there.
+  const due = [];
   for (const issue of listIssues(root, env, { state: 'open', label: 'pending-approval' })) {
     if (issue.labels.includes(TIMED_OUT_LABEL)) continue;
     if (now.getTime() < new Date(issue.createdAt).getTime() + approvalTimeoutDays * DAY) continue;
     const m = parseIssueBody(issue.body);
-    comment(root, env, issue.number, `${marker('timeout', { at: isoNoMs(now) })}\nNo answer after ${approvalTimeoutDays} days. This change is still waiting; it can be approved or rejected at any time. It is listed in the weekly digest.`);
-    editLabels(root, env, issue, { add: [TIMED_OUT_LABEL] });
-    timedOut.push({ issue: issue.number, department: m?.department ?? '', note: m?.note ?? '' });
+    due.push({ issue, info: { issue: issue.number, department: m?.department ?? '', note: m?.note ?? '' } });
   }
-
-  const logged = timedOut.filter((t) => t.department && t.note);
+  const logged = due.map((d) => d.info).filter((t) => t.department && t.note);
   if (logged.length) {
-    publish(root, { push, remote, env, guard }, ({ root: r }) => {
+    const res = publish(root, { push, remote, env, guard }, ({ root: r }) => {
       const G = (args) => git(r, args, env);
       for (const t of logged) {
+        const file = join(r, logPath(t.department, today));
+        if (existsSync(file) && readFileSync(file, 'utf8').includes(`#${t.issue} timed out by`)) continue;
         const by = actorName(settings, t.department, '');
         commitLog(G, r, { department: t.department, date: today, line: logLine({ date: today, issue: t.issue, verb: 'timed out', by, note: t.note }) });
       }
       return { status: 'logged' };
     });
+    if (res.status !== 'logged') throw new Error(`The sweep could not write the approval log (${(res.rules ?? [res.status]).join(', ')}); nothing was marked timed out.`);
   }
-  return { kept, timedOut };
+  const timedOut = [];
+  for (const { issue, info } of due) {
+    comment(root, env, issue.number, `${marker('timeout', { at: isoNoMs(now) })}\nNo answer after ${approvalTimeoutDays} days. This change is still waiting; it can be approved or rejected at any time. It is listed in the weekly digest.`);
+    editLabels(root, env, issue, { add: [TIMED_OUT_LABEL] });
+    timedOut.push(info);
+  }
+  return { kept, timedOut, reprocessed };
 }
 
 function main(argv) {

@@ -11,13 +11,13 @@ import { get, tmp } from './helpers.mjs';
 
 const PENDING = 2; // the waiting finance add (issue numbers follow creation order: fyi, waiting, question)
 const run = (fx, n, label, sender = BOT, o = {}) => {
-  addLabel(fx.gh, n, label);
+  addLabel(fx.gh, n, label, sender);
   return handleApproval(fx.root, { issue: n, label, sender, ...opts(fx), ...o });
 };
 
 test('fixture: nightly leaves issue 1 merged (fyi), issue 2 waiting, issue 3 a question', () => {
   const fx = setup();
-  assert.deepEqual(fx.gh.labels(1), ['dept:sales', 'fyi']);
+  assert.deepEqual(fx.gh.labels(1), ['dept:sales', 'fyi', 'undo-window']);
   assert.deepEqual(fx.gh.labels(2), ['dept:finance', 'pending-approval']);
   assert.deepEqual(fx.originBranches(), ['brain/2026-12-10/p3']);
 });
@@ -68,13 +68,13 @@ test('approved: target line already gone -> comment, closed as not planned, log,
   g(fx.root, 'push', '-q', 'origin', 'main');
   const head = g(fx.root, 'rev-parse', 'HEAD');
   const r = run(fx, 1, 'approved');
-  assert.equal(r.status, 'superseded');
+  assert.equal(r.status, 'skipped');
   assert.equal(fx.gh.issue(1).state, 'CLOSED');
   assert.equal(fx.gh.issue(1).closeReason, 'not planned');
   assert.match(fx.gh.issue(1).comments.at(-1).body, /no longer in the note/);
   assert.ok(!get(fx.root, 'departments/finance/billing.md').includes(BILL_NEW));
   assert.equal(g(fx.root, 'diff', '--name-only', head, 'HEAD'), 'departments/finance/log/2026-12.md');
-  assert.match(get(fx.root, 'departments/finance/log/2026-12.md'), /#1 superseded by Ana Lee: departments\/finance\/billing\.md/);
+  assert.match(get(fx.root, 'departments/finance/log/2026-12.md'), /#1 skipped by Ana Lee: departments\/finance\/billing\.md/);
   assert.deepEqual(fx.originBranches(), []);
 });
 
@@ -182,4 +182,44 @@ test('a lost push race is retried from the new tip, with the same change rebuilt
   assert.ok(fx.showOrigin('departments/finance/billing.md').includes(BILL_NEW));
   const [applied] = readMarkers(fx.gh.issue(PENDING).comments, 'applied');
   assert.equal(g(fx.root, 'merge-base', '--is-ancestor', applied.fields.sha, 'origin/main') ?? '', '', 'recorded sha is on origin main');
+});
+
+test('rejected still closes and logs when the branch is already gone', () => {
+  const fx = setup();
+  g(fx.root, 'push', '-q', 'origin', '--delete', 'brain/2026-12-10/p3');
+  const r = run(fx, PENDING, 'rejected');
+  assert.equal(r.status, 'rejected');
+  assert.equal(fx.gh.issue(PENDING).state, 'CLOSED');
+  assert.match(fx.showOrigin('departments/finance/log/2026-12.md'), /#2 rejected by Ana Lee/);
+});
+
+test('a new note is built from a template header plus the line, not copied from the branch file', () => {
+  const sup = { id: 'p9', type: 'add', department: 'finance', note: 'departments/finance/late-fees.md', line: BILL2, reason: 'New rule.', conflict: false, unsure: false, sources: ['ana2'], newNote: { title: 'Late fees', description: 'How late fees work at Bluebird.' } };
+  const fx = setup({ proposals: { night: NIGHT, proposals: [sup] }, extraItems: [{ id: 'ana2', body: 'Late fees start after 45 days overdue.' }] });
+  // someone adds extra text to the branch's copy of the note
+  g(fx.root, 'checkout', '-q', 'brain/2026-12-10/p9');
+  writeFileSync(join(fx.root, 'departments/finance/late-fees.md'), `${get(fx.root, 'departments/finance/late-fees.md')}\nSNEAKED IN TEXT\n`);
+  g(fx.root, 'commit', '-q', '-am', 'tamper');
+  g(fx.root, 'push', '-q', '-f', 'origin', 'brain/2026-12-10/p9');
+  g(fx.root, 'checkout', '-q', 'main');
+  assert.equal(run(fx, 1, 'approved').status, 'applied');
+  const note = fx.showOrigin('departments/finance/late-fees.md');
+  assert.ok(note.includes(BILL2));
+  assert.ok(!note.includes('SNEAKED'));
+  assert.match(note, /^---\nstatus: active\nupdated: 2026-12-10\ndescription: .{20,}\n---\n# Late fees\n/);
+});
+
+test('the log commit names the change commit so a half-finished approval can be recovered', () => {
+  const fx = setup();
+  const r = run(fx, PENDING, 'approved');
+  assert.match(g(fx.root, 'log', '-1', '--format=%s'), new RegExp(`issue #2 .*${r.sha}`));
+});
+
+test('a failed comment after the push is retried', () => {
+  const fx = setup();
+  fx.gh.failOnce('issue comment');
+  const r = run(fx, PENDING, 'approved');
+  assert.equal(r.status, 'applied');
+  assert.equal(fx.gh.issue(PENDING).state, 'CLOSED');
+  assert.match(fx.gh.issue(PENDING).comments.at(-1).body, /team-brain-applied/);
 });

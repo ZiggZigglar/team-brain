@@ -22,6 +22,8 @@ export const DEFAULT_EDITOR = Object.freeze({ model: 'claude-sonnet-5-5', maxTur
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 // GitHub logins: letters, digits and single dashes, up to 39 characters.
 export const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+export const DEFAULT_BOT_LOGIN = 'github-actions';
+export const BOT_LOGIN = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}(\[bot\])?$/;
 const DEPT_NAME = /^[a-z0-9][a-z0-9-]*$/;
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -38,7 +40,7 @@ export function applyDefaults(raw) {
     access: r.access ?? {},
     allowContactEmails: r.allowContactEmails ?? false,
     thresholds: { ...DEFAULT_THRESHOLDS, ...(isObj(r.thresholds) ? r.thresholds : {}) },
-    approvals: r.approvals === undefined || isObj(r.approvals) ? { serviceAccount: '', admins: [], ...r.approvals } : r.approvals,
+    approvals: r.approvals === undefined || isObj(r.approvals) ? { serviceAccount: '', admins: [], botLogin: DEFAULT_BOT_LOGIN, ...r.approvals } : r.approvals,
   };
 }
 
@@ -119,7 +121,8 @@ export function validateConfig(c) {
   if (!isObj(c.approvals)) {
     errors.push('approvals must be an object');
   } else {
-    const { serviceAccount, admins } = c.approvals;
+    const { serviceAccount, admins, botLogin } = c.approvals;
+    if (typeof botLogin !== 'string' || !BOT_LOGIN.test(botLogin)) errors.push('approvals.botLogin must be the login that posts the workflow comments (default github-actions)');
     if (typeof serviceAccount !== 'string' || (serviceAccount !== '' && !LOGIN.test(serviceAccount))) {
       errors.push('approvals.serviceAccount must be a GitHub login (or empty until the approval flow is set up)');
     }

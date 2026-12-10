@@ -36,7 +36,7 @@ export function setup({ proposals = PROPOSALS, extraItems = [], approvals = { se
   g(root, 'push', '-q', 'origin', 'main');
   const gh = installStatefulGh(tmp());
   const result = applyProposals(root, proposals, {
-    night: NIGHT, settings: loadSettings(root), items: loadInboxItems(fx.inboxDir), env: gh.env, push: true,
+    night: NIGHT, settings: loadSettings(root), items: loadInboxItems(fx.inboxDir), env: gh.env, push: true, now: NOW,
   });
   g(root, 'push', '-q', 'origin', 'main');
   const headOf = (ref) => execFileSync('git', ['--git-dir', origin, 'rev-parse', ref], { encoding: 'utf8' }).trim();
@@ -46,7 +46,11 @@ export function setup({ proposals = PROPOSALS, extraItems = [], approvals = { se
 }
 
 /** Add a label to an issue the way Power Automate would (state only; the tool is then run). */
-export const addLabel = (gh, n, label) => gh.update((s) => { s.issues.find((i) => i.number === n).labels.push({ name: label }); });
+export const addLabel = (gh, n, label, actor = BOT) => gh.update((s) => {
+  s.issues.find((i) => i.number === n).labels.push({ name: label });
+  s.events ??= {};
+  (s.events[n] ??= []).push({ event: 'labeled', label: { name: label }, actor: { login: actor }, created_at: s.now });
+});
 
 export const opts = (fx, o = {}) => ({ push: true, env: fx.env, now: NOW, today: '2026-12-10', ...o });
 export { PROPOSALS, g, fm };

@@ -9,10 +9,10 @@ import { fillCard, postCard, placeholdersOf, CARD_NAMES } from '../template/tool
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', 'template');
 const CLI = join(ROOT, 'tools', 'post-card.mjs');
 const DATA = {
-  digest: { company: 'Bluebird Freight Co.', week: '2026-12-07', pendingCount: 3, overdueCount: 1, timedOutCount: 0, staleCount: 12, repoUrl: 'https://github.com/bluebird/brain' },
-  fyi: { department: 'sales', title: '[sales] Update a fact in pricing.md', issueNumber: 12, issueUrl: 'https://github.com/bluebird/brain/issues/12' },
-  'refused-alert': { night: '2026-12-10', itemId: 'dana1', rules: ['password-phrase', 'card-number'], runUrl: 'https://github.com/bluebird/brain/actions/runs/1' },
-  'approval-request': { department: 'finance', title: '[finance] Add a fact to billing.md', issueNumber: 2, issueUrl: 'https://github.com/bluebird/brain/issues/2', champion: 'Ana Lee', waitingDays: 4 },
+  digest: { company: 'Bluebird Freight Co.', week: '2026-12-07', pendingCount: 3, overdueCount: 1, timedOutCount: 0, staleCount: 12, repoUrl: 'https://github.example/bluebird/brain' },
+  fyi: { department: 'sales', title: '[sales] Update a fact in pricing.md', issueNumber: 12, issueUrl: 'https://github.example/bluebird/brain/issues/12' },
+  'refused-alert': { night: '2026-12-10', itemId: 'dana1', rules: ['password-phrase', 'card-number'], runUrl: 'https://github.example/bluebird/brain/actions/runs/1' },
+  'approval-request': { department: 'finance', title: '[finance] Add a fact to billing.md', issueNumber: 2, issueUrl: 'https://github.example/bluebird/brain/issues/2', champion: 'Ana Lee', waitingDays: 4 },
 };
 
 test('the four card templates exist, are valid Adaptive Cards and use only known placeholders', () => {
@@ -34,7 +34,7 @@ test('fillCard fills every placeholder and leaves none behind', () => {
   }
   const fyi = JSON.stringify(fillCard('fyi', DATA.fyi));
   assert.ok(fyi.includes('#12'));
-  assert.ok(fyi.includes('https://github.com/bluebird/brain/issues/12'));
+  assert.ok(fyi.includes('https://github.example/bluebird/brain/issues/12'));
 });
 
 test('values are escaped: no markdown, mentions, newlines or HTML survive in text', () => {
@@ -72,7 +72,7 @@ test('postCard sends the Teams message envelope with an injected fetch', async (
   const calls = [];
   const fetch = async (url, init) => { calls.push({ url, init }); return { ok: true, status: 202 }; };
   const card = fillCard('digest', DATA.digest);
-  const url = 'https://prod-00.westus.logic.azure.com/workflows/abc/triggers/manual/paths/invoke?sig=TOPSECRETSIG';
+  const url = 'https://hooks.bluebird.example/workflows/abc/triggers/manual/paths/invoke?sig=TOPSECRETSIG';
   await postCard(url, card, { fetch });
   assert.equal(calls.length, 1);
   assert.equal(calls[0].url, url);
@@ -85,7 +85,7 @@ test('postCard sends the Teams message envelope with an injected fetch', async (
 });
 
 test('postCard failures name the status but never the webhook URL', async () => {
-  const url = 'https://prod-00.westus.logic.azure.com/workflows/abc?sig=TOPSECRETSIG';
+  const url = 'https://hooks.bluebird.example/workflows/abc?sig=TOPSECRETSIG';
   await assert.rejects(postCard(url, fillCard('fyi', DATA.fyi), { fetch: async () => ({ ok: false, status: 400 }) }), (e) => /400/.test(e.message) && !e.message.includes('TOPSECRETSIG'));
   await assert.rejects(postCard(url, fillCard('fyi', DATA.fyi), { fetch: async () => { throw new Error(`boom ${url}`); } }), (e) => !e.message.includes('TOPSECRETSIG'));
   await assert.rejects(postCard('http://insecure.example/hook', fillCard('fyi', DATA.fyi), { fetch: async () => ({ ok: true }) }), /https/);

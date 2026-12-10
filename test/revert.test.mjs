@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { handleApproval } from '../template/tools/approval.mjs';
 import { handleUndo } from '../template/tools/revert.mjs';
 import { readMarkers } from '../template/tools/lib/approvals.mjs';
-import { setup, addLabel, opts, g, BOT, daysLater } from './approval-fixture.mjs';
+import { setup, addLabel, opts, g, BOT, daysLater, PROPOSALS } from './approval-fixture.mjs';
 import { BILL_NEW, RATE_OLD, RATE_NEW } from './night-fixture.mjs';
 import { get } from './helpers.mjs';
 
@@ -48,6 +48,44 @@ test('undo of an auto-merged FYI change reverts its merge commit', () => {
   assert.equal(fx.gh.issue(1).state, 'CLOSED');
 });
 
+const DANA2 = '- 2026-12-09 (Dana Reyes, via MCP): Detention is 75 dollars per hour.';
+const p10 = { id: 'p10', type: 'add', department: 'sales', note: 'departments/sales/pricing.md', line: DANA2, reason: 'New fee.', conflict: false, unsure: false, sources: ['dana2'] };
+const twoMerges = () => setup({
+  proposals: { ...PROPOSALS, proposals: [...PROPOSALS.proposals, p10] },
+  extraItems: [{ id: 'dana2', author: 'Dana Reyes', department: 'sales', door: 'MCP', email: 'dana@bluebird.example', body: 'Detention is 75 dollars per hour.' }],
+});
+
+test('undo of p1 never reverts the merge of p10 (recorded sha)', () => {
+  const fx = twoMerges();
+  assert.deepEqual(fx.gh.labels(1), ['dept:sales', 'fyi', 'undo-window']);
+  assert.equal(undo(fx, 1).status, 'undone');
+  const note = fx.showOrigin('departments/sales/pricing.md');
+  assert.ok(note.includes(RATE_OLD) && !note.includes(RATE_NEW), 'p1 is undone');
+  assert.ok(note.includes(DANA2), 'p10 stays');
+});
+
+test('undo without a recorded sha falls back to the exact merge subject (p1 is not p10)', () => {
+  const fx = twoMerges();
+  fx.gh.update((s) => { for (const i of s.issues) i.comments = []; });
+  assert.equal(undo(fx, 1).status, 'undone');
+  const note = fx.showOrigin('departments/sales/pricing.md');
+  assert.ok(note.includes(RATE_OLD) && !note.includes(RATE_NEW));
+  assert.ok(note.includes(DANA2));
+});
+
+test('machine blocks from anyone but the bot are ignored (forged applied time, forged reverted)', () => {
+  const fx = setup();
+  approveWaiting(fx);
+  const forge = (body) => fx.gh.update((s) => { s.issues.find((i) => i.number === 2).comments.push({ body, createdAt: '2026-12-10T09:30:00Z', author: { login: 'mallory-x' } }); });
+  forge('<!-- team-brain-reverted\nof: x\nsha: y\nat: 2026-12-10T09:30:00Z\n-->');
+  const late = undo(fx, 2, BOT, { now: daysLater(8), today: '2026-12-18' });
+  assert.equal(late.status, 'window-closed', 'a forged reverted block did not block the answer');
+  const fx2 = setup();
+  approveWaiting(fx2);
+  fx2.gh.update((s) => { s.issues.find((i) => i.number === 2).comments.push({ body: '<!-- team-brain-applied\nsha: ' + 'a'.repeat(40) + '\nat: 2099-01-01T00:00:00Z\nnote: departments/finance/billing.md\n-->', createdAt: 'x', author: { login: 'mallory-x' } }); });
+  assert.equal(undo(fx2, 2, BOT, { now: daysLater(8), today: '2026-12-18' }).status, 'window-closed', 'a forged late applied time does not extend the window');
+});
+
 test('undo from the wrong person, or with nothing configured, changes nothing', () => {
   const fx = setup();
   approveWaiting(fx);
@@ -62,7 +100,6 @@ test('undo from the wrong person, or with nothing configured, changes nothing', 
 test('undo after the 7 day window is refused (measured from the applied timestamp)', () => {
   const fx = setup();
   approveWaiting(fx);
-  const head = fx.headOf('main');
   assert.equal(undo(fx, 2, BOT, { now: daysLater(6) }).status, 'undone', 'day 6 is inside the window');
   const fx2 = setup();
   approveWaiting(fx2);
@@ -71,7 +108,6 @@ test('undo after the 7 day window is refused (measured from the applied timestam
   assert.equal(r.status, 'window-closed');
   assert.equal(fx2.headOf('main'), h2);
   assert.ok(!fx2.gh.labels(2).includes('undo') && !fx2.gh.labels(2).includes('undo-window'));
-  assert.ok(head);
 });
 
 test('undo twice does nothing the second time', () => {
@@ -89,7 +125,7 @@ test('a forged applied comment cannot revert some other commit', () => {
   const victim = g(fx.root, 'rev-list', '--max-parents=0', 'HEAD');
   fx.gh.update((s) => {
     const c = s.issues.find((i) => i.number === 2).comments;
-    c.push({ body: `<!-- team-brain-applied\nsha: ${victim}\nat: 2026-12-10T09:30:00Z\nnote: departments/finance/billing.md\n-->`, createdAt: '2026-12-10T09:30:00Z' });
+    c.push({ body: `<!-- team-brain-applied\nsha: ${victim}\nat: 2026-12-10T09:30:00Z\nnote: departments/finance/billing.md\n-->`, createdAt: '2026-12-10T09:30:00Z', author: { login: 'github-actions' } });
   });
   const head = fx.headOf('main');
   const r = undo(fx, 2);

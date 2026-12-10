@@ -23,7 +23,7 @@ for (const file of ['approval.yml', 'sweep.yml']) {
     assert.match(text, /^ {2}issues: write$/m);
     assert.ok(!/id-token/.test(text));
     assert.match(text, /persist-credentials: false/);
-    assert.match(text, /group: team-brain-approval\n {2}cancel-in-progress: false/);
+    assert.match(text, /group: team-brain-[a-z-]+[^\n]*\n {2}cancel-in-progress: false/);
     for (const block of runBlocks(text)) assert.ok(!block.includes('${{'), `expression inside a run block:\n${block}`);
     assert.match(text, /GIT_CONFIG_KEY_0="http\.https:\/\/github\.com\/\.extraheader"/);
     assert.ok(!/GITHUB_TOKEN.*\n.*persist/.test(text));
@@ -40,6 +40,11 @@ test('approval.yml: runs on issue labeled, only for the three labels, passes sen
   assert.match(text, /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/);
   // the token is only in steps that need it, never in job-level env
   assert.ok(!/^ {4}env:/m.test(text));
+});
+
+test('approval.yml queues per issue; sweep has its own group (a shared group would drop queued runs)', () => {
+  assert.match(read('approval.yml'), /group: team-brain-approval-\$\{\{ github\.event\.issue\.number \}\}\n/);
+  assert.match(read('sweep.yml'), /group: team-brain-sweep\n/);
 });
 
 test('sweep.yml: daily cron plus manual runs', () => {

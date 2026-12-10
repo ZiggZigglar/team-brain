@@ -15,7 +15,7 @@ import { checkTrees } from '../guard.mjs';
  *   edits and commits; returns a result object. `abort: true` rolls everything back, no push.
  * @returns the work result, or { status: 'guard-failed', rules } when the guard refused.
  */
-export function publish(root, { push = false, remote = 'origin', env, attempts = 3, guard = checkTrees, skipGuard = false } = {}, work) {
+export function publish(root, { push = false, remote = 'origin', env, attempts = 5, guard = checkTrees, skipGuard = false } = {}, work) {
   const G = (args) => git(root, args, env);
   const branch = G(['symbolic-ref', '--short', 'HEAD']);
   if (G(['status', '--porcelain']) !== '') throw new Error('The working tree must be clean before an approval change is made.');

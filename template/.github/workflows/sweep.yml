@@ -1,5 +1,6 @@
-# team-brain daily sweep: ends undo windows after 7 days (no answer = Keep) and marks
-# approvals that waited 28 days as timed-out. See tools/sweep.mjs for how ages are measured.
+# team-brain daily sweep: ends undo windows after 7 days (no answer = Keep), marks approvals
+# that waited 28 days as timed-out, and re-runs approved/rejected/undo labels whose workflow
+# run was dropped or failed. See tools/sweep.mjs for how ages are measured.
 # Everything it does with GITHUB_TOKEN (labels, comments, the log commit) starts no other
 # workflow, and nothing depends on that.
 name: Sweep
@@ -13,8 +14,9 @@ permissions:
   contents: write
   issues: write
 
+# Its own group: the sweep must not take the place of an approval run in a shared queue.
 concurrency:
-  group: team-brain-approval
+  group: team-brain-sweep
   cancel-in-progress: false
 
 jobs:
