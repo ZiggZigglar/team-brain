@@ -356,3 +356,24 @@ test('workflows: the MAIL_* secrets are passed only to the notify, sweep, digest
     for (const k of ['MAIL_TENANT_ID', 'MAIL_CLIENT_ID', 'MAIL_CLIENT_SECRET']) assert.match(withMail[0], new RegExp(`^ {10}${k}: \\$\\{\\{ secrets\\.${k} \\}\\}$`, 'm'));
   }
 });
+
+test('notify (email): warns when the repo variable TEAM_BRAIN_MAIL is not "true" (reply reader off)', async () => {
+  const fx = emailFixture();
+  const fg = createFakeGraph({ mailbox: MAILBOX });
+  const off = [];
+  await notify(fx.root, { night: NIGHT, env: { ...fx.env, TEAM_BRAIN_MAIL: '' }, fetch: fg.fetch, sleep: noSleep, log: (l) => off.push(l) });
+  assert.ok(off.some((l) => /^::warning::notices\.channel is email but the repo variable TEAM_BRAIN_MAIL is not "true".*Rerun setup after changing the channel/.test(l)));
+  const fx2 = emailFixture();
+  const on = [];
+  await notify(fx2.root, { night: NIGHT, env: { ...fx2.env, TEAM_BRAIN_MAIL: 'true' }, fetch: createFakeGraph({ mailbox: MAILBOX }).fetch, sleep: noSleep, log: (l) => on.push(l) });
+  assert.ok(!on.some((l) => /TEAM_BRAIN_MAIL/.test(l)));
+  const wf = readFileSync(new URL('../template/.github/workflows/nightly-editor.yml', import.meta.url), 'utf8');
+  assert.match(wf, /^ {10}TEAM_BRAIN_MAIL: \$\{\{ vars\.TEAM_BRAIN_MAIL \}\}$/m);
+});
+
+test('docs: changing the channel needs a setup rerun (it sets TEAM_BRAIN_MAIL)', () => {
+  for (const f of ['CONFIG.md', 'EMAIL.md']) {
+    const text = readFileSync(new URL(`../docs/${f}`, import.meta.url), 'utf8');
+    assert.match(text, /[Rr]erun setup after changing the channel/, f);
+  }
+});

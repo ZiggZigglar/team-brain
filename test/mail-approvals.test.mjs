@@ -90,6 +90,12 @@ test('first word: above the quoted text, any case, trailing punctuation dropped;
   assert.equal(firstWord({ contentType: 'html', content: '<div dir="ltr"><br></div><div class="gmail_quote"><div>APPROVE</div></div>' }), '');
   assert.equal(firstWord({ contentType: 'html', content: '<div dir="ltr">Thanks</div><div class="gmail_quote gmail_quote_container"><div dir="ltr" class="gmail_attr">On Tue, team-brain wrote:<br></div><blockquote>APPROVE</blockquote></div>' }), 'THANKS');
   assert.equal(firstWord({ contentType: 'html', content: '<p>Reject</p><div id="divRplyFwdMsg"><b>From:</b> team-brain</div>' }), 'REJECT');
+  // single-quoted and unquoted attributes
+  assert.equal(firstWord({ contentType: 'html', content: "<div><br></div><div class='gmail_quote'>APPROVE</div>" }), '');
+  assert.equal(firstWord({ contentType: 'html', content: '<div><br></div><div class=gmail_quote>APPROVE</div>' }), '');
+  assert.equal(firstWord({ contentType: 'html', content: "<div><br></div><div id='divRplyFwdMsg'>APPROVE</div>" }), '');
+  assert.equal(firstWord({ contentType: 'html', content: '<div><br></div><div dir=ltr id=appendonsend></div><div>APPROVE</div>' }), '');
+  assert.equal(firstWord({ contentType: 'html', content: '<div class=signature>Approve</div>' }), 'APPROVE');
 });
 
 test('sender checks: spf, dkim or dmarc fail in Authentication-Results is refused; pass or none is fine', () => {
@@ -189,7 +195,7 @@ async function refused(o, setupFn) {
 
 test('a stranger using the right code is refused, with no reply (no backscatter) and no comment', async () => {
   const { fx, fg, r, before } = await refused({ from: 'mallory@evil.example' });
-  assert.equal(r.reason, 'wrong-sender');
+  assert.equal(r.reason, 'not-champion');
   assert.equal(fg.sent.length, 0);
   assert.equal(commentCount(fx, PENDING), before);
   assert.ok(fx.gh.labels(PENDING).includes('pending-approval'));
@@ -286,7 +292,7 @@ test('no Sender field and a From that is not a champion: refused, no reply', asy
     const orig = t.reply;
     t.reply = (o) => { const m = orig({ ...o, from: 'mallory@evil.example' }); delete t.fg.inbox.at(-1).sender; return m; };
   });
-  assert.equal(r.reason, 'wrong-sender');
+  assert.equal(r.reason, 'not-champion');
   assert.equal(fg.sent.length, 0);
   assert.equal(commentCount(fx, PENDING), before);
 });
@@ -440,4 +446,49 @@ test('docs say what the 15-minute reader costs in Actions minutes', () => {
     assert.match(text, /verify/, f);
   }
   assert.match(readFileSync(join(ROOT, 'docs/EMAIL.md'), 'utf8'), /TEAM_BRAIN_MAIL/);
+});
+
+test('a sender that is no champion is filed without any GitHub lookup', async () => {
+  const { fx, fg, reply, read } = await emailed();
+  reply({ from: 'mallory@evil.example' });
+  const views = () => fx.gh.calls().filter((c) => c[0] === 'issue' && c[1] === 'view').length;
+  const before = views();
+  const r = await read();
+  assert.deepEqual(r.handled.map((h) => [h.status, h.reason]), [['refused', 'not-champion']]);
+  assert.equal(views(), before, 'no gh issue view');
+  assert.equal(fg.inbox.length, 0);
+  assert.equal(fg.sent.length, 0);
+});
+
+test('a GitHub read error on a message older than 24 hours files it as an error instead of retrying forever', async () => {
+  const { fx, fg, reply, read, processed } = await emailed();
+  reply({ from: 'mallory@bluebird.example' }); // not a champion: filed, never looked up
+  reply();
+  fg.inbox.at(-1).receivedDateTime = '2026-12-09T08:00:00Z'; // 25 hours before NOW
+  fx.gh.update((s) => { s.failCommands = ['issue view']; });
+  const r = await read();
+  assert.deepEqual(r.handled.map((h) => h.status).sort(), ['error', 'refused']);
+  assert.equal(fg.inbox.length, 0, 'both filed');
+  assert.equal(processed().length, 2);
+  assert.equal(fg.sent.length, 1, 'only the champion hears about it');
+  assert.equal(fg.sent[0].to, ANA);
+  assert.match(fg.sent[0].content, /something went wrong/);
+});
+
+test('APPROVE applied but marking read failed: the next run refuses it as used and changes nothing', async () => {
+  const { fx, fg, reply, read } = await emailed();
+  reply();
+  const orig = fg.fetch;
+  let failRead = true;
+  const fetch = async (u, i) => (failRead && i?.method === 'PATCH' ? new Response('{}', { status: 503 }) : orig(u, i));
+  const first = await read({ fetch, sleep: noSleep });
+  assert.deepEqual(first.handled.map((h) => h.result), ['applied']);
+  assert.equal(fg.inbox.length, 1, 'still unread in the Inbox');
+  const head = fx.headOf('main');
+  failRead = false;
+  const second = await read({ fetch });
+  assert.deepEqual(second.handled.map((h) => [h.status, h.reason]), [['refused', 'used']]);
+  assert.equal(fx.headOf('main'), head);
+  assert.equal((log(fx).match(/#2 approved/g) ?? []).length, 1);
+  assert.equal(fg.inbox.length, 0);
 });

@@ -172,6 +172,7 @@ jobs:
           MAIL_TENANT_ID: ${{ secrets.MAIL_TENANT_ID }}
           MAIL_CLIENT_ID: ${{ secrets.MAIL_CLIENT_ID }}
           MAIL_CLIENT_SECRET: ${{ secrets.MAIL_CLIENT_SECRET }}
+          TEAM_BRAIN_MAIL: ${{ vars.TEAM_BRAIN_MAIL }}
           NIGHT: ${{ steps.cfg.outputs.night }}
         run: node tools/notify.mjs --night "$NIGHT"
 

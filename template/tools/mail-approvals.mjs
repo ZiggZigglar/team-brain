@@ -31,7 +31,9 @@
 //
 // Every message, acted on or not, is then marked read and moved to the mail folder
 // "team-brain processed" (created when missing). The one exception: when GitHub could not be
-// read, nothing is decided and the message stays unread for the next run.
+// read, nothing is decided and the message stays unread for the next run, for up to 24 hours
+// after it arrived; after that it is filed as an error. Messages whose From is not any
+// configured champion are filed without a GitHub lookup.
 //
 // A refusal gets a short reply only when From and Sender are both a configured champion, the
 // sender checks did not fail, the subject carried a code, and the message is not automatic
@@ -53,6 +55,8 @@ import { handleUndo } from './revert.mjs';
 export const USED_MARKER = 'email-used';
 export const PROCESSED_FOLDER = 'team-brain processed';
 const MAX_MESSAGES = 50;
+/** A message GitHub could not be read for is retried for this many hours, then filed as an error. */
+export const RETRY_HOURS = 24;
 
 // ---- reading a message
 
@@ -91,7 +95,8 @@ export function htmlToText(html) {
     .replace(/<(style|script|head)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
     // Everything from the first quote block is quoted text: a blockquote, Gmail's gmail_quote
     // div, Outlook's reply header div, Thunderbird's cite prefix.
-    .replace(/<(?:blockquote\b|div\b[^>]*(?:class="[^"]*\b(?:gmail_quote|moz-cite-prefix)\b[^"]*"|id="(?:divRplyFwdMsg|appendonsend)"))[\s\S]*$/i, '\n>')
+    // Attribute values may be in double quotes, single quotes or none.
+    .replace(/<(?:blockquote\b|div\b[^>]*\b(?:class\s*=\s*["']?[^"'>]*\b(?:gmail_quote|moz-cite-prefix)\b|id\s*=\s*["']?(?:divRplyFwdMsg|appendonsend)\b))[\s\S]*$/i, '\n>')
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(p|div|li|tr|h[1-6])\s*>/gi, '\n')
     .replace(/<hr\b[^>]*>/gi, '\n________________________________\n')
@@ -168,6 +173,8 @@ export function decide(root, msg, { settings, env, push, remote, now, today, gua
   if (authFailed(msg.internetMessageHeaders)) return { status: 'refused', reason: 'auth-failed' };
   const tag = parseSubject(msg.subject);
   if (!tag) return { status: 'refused', reason: 'no-code' };
+  // Not any department's champion: filed without asking GitHub (and with no reply).
+  if (!championOf(settings, from)) return { status: 'refused', reason: 'not-champion' };
 
   const view = () => {
     try { return viewIssue(root, env, tag.issue); } catch (e) {
@@ -295,12 +302,15 @@ export async function readReplies(root, { push = false, remote = 'origin', env =
     try {
       r = decide(root, msg, { settings, env, push, remote, now, today, guard });
     } catch (e) {
-      if (e instanceof RetryLater) {
+      const received = Date.parse(msg.receivedDateTime ?? '');
+      const fresh = Number.isFinite(received) && now.getTime() - received < RETRY_HOURS * 3600000;
+      if (e instanceof RetryLater && fresh) {
         // Nothing was decided or spent: leave the message unread for the next run.
         log('::warning::GitHub could not be read for a reply; it stays unread and is tried again next run.');
         handled.push({ id: msg.id, status: 'retry' });
         continue;
       }
+      // Anything else, or a message that has been retried for a day: filed as an error.
       const from = addr(msg.from);
       const known = from && from === (addr(msg.sender) || from) && !authFailed(msg.internetMessageHeaders) && !isAutomatic(msg.internetMessageHeaders) ? championOf(settings, from) : null;
       r = { status: 'error', reason: 'error', ...(known ? { replyTo: from } : {}) };

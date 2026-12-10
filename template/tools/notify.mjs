@@ -125,6 +125,9 @@ export async function notifyByEmail(root, { record, night, settings, env, run, f
   const done = { posted: 0, failed: 0, cards: [], emails };
   const problem = mailProblem(settings, env, 'no email');
   if (problem && (!dryRun || !settings.notices.mailbox)) { log(problem); return done; }
+  // The workflow passes vars.TEAM_BRAIN_MAIL; setup sets it to "true" in email mode. Without it
+  // the 15-minute reply reader is switched off and no APPROVE, REJECT or UNDO reply is read.
+  if (env?.TEAM_BRAIN_MAIL !== 'true') log('::warning::notices.channel is email but the repo variable TEAM_BRAIN_MAIL is not "true", so the Email replies workflow is off and champions\' replies are not read. Rerun setup after changing the channel (it sets the variable), or set TEAM_BRAIN_MAIL to true in the repo settings.');
   const mailer = dryRun ? { sendMail: async () => ({ status: 0 }) } : createMailer({ mailbox: settings.notices.mailbox, creds: mailCreds(env), fetch, sleep });
   const bot = settings.approvals.botLogin;
   const fail = (what, e) => { done.failed++; log(`::warning::${what}: ${safeMessage(e)}`); };

@@ -32,7 +32,7 @@ validator, so a typo is reported in plain words.
 | `approvals.serviceAccount` | no | empty | The GitHub login the Power Automate flows sign in as. Empty until the approval flow exists. Only this account and `approvals.admins` can approve, reject or undo. |
 | `approvals.admins` | no | `[]` | GitHub logins of people who may also add approval labels. |
 | `approvals.botLogin` | no | `github-actions` | The login that posts the workflows' own comments (the undo tool trusts machine notes only from it). |
-| `notices.channel` | no | `teams` | How notices and approvals reach people. `teams`: Teams cards and the Power Automate approval flow. `email`: plain email from one shared mailbox through Microsoft Graph; champions answer approval requests by replying APPROVE or REJECT, and FYI emails by replying UNDO within the undo window. See the [email guide](EMAIL.md). |
+| `notices.channel` | no | `teams` | How notices and approvals reach people. `teams`: Teams cards and the Power Automate approval flow. `email`: plain email from one shared mailbox through Microsoft Graph; champions answer approval requests by replying APPROVE or REJECT, and FYI emails by replying UNDO within the undo window. Rerun setup after changing the channel: it sets the repo variable `TEAM_BRAIN_MAIL` (`true` for email), which turns the 15-minute email reply reader on or off. See the [email guide](EMAIL.md). |
 | `notices.mailbox` | when `channel` is `email` | empty | The shared mailbox address the emails are sent from (and replies come back to), for example `brain@bluebird.example`. |
 | `thresholds.*` | no | see below | Day and percent limits. All must be numbers above 0. |
 

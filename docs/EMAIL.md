@@ -40,7 +40,8 @@ code itself. A reply counts only when all of these hold:
 The "Email replies" workflow (`.github/workflows/mail-approvals.yml`) reads the shared mailbox
 every 15 minutes (and when you run it by hand from the Actions tab). It runs only when the repo
 variable `TEAM_BRAIN_MAIL` is `true`; setup sets it to `true` in email mode and `false` in Teams
-mode. Each run:
+mode. **Rerun setup after changing the channel**, or the reader stays off (or on); the nightly
+notices step warns when email mode is on but the variable is not `true`. Each run:
 
 1. Takes the unread messages in the Inbox, oldest first, at most 50.
 2. Checks each one as above. A reply that passes is recorded on the issue (the code is marked
@@ -49,7 +50,8 @@ mode. Each run:
 3. Marks every message read and moves it to a mail folder called **team-brain processed**
    (created the first time), whether it was used or not. Nothing is deleted, so an admin can
    look at any message later. The one exception: if GitHub could not be reached, the message
-   stays unread and the next run tries again.
+   stays unread and the next run tries again, for up to 24 hours; after that it is filed as an
+   error. Messages from an address that is not any department's champion are filed right away.
 
 When a reply is not used, the champion gets a short email saying why (for example "the first
 word was not APPROVE or REJECT" or "this code has expired, a new email will come"). That email
