@@ -20,7 +20,9 @@
 //      Teams) sends the reminder and removes the label. Nothing is nudged on the run that
 //      marks it timed out, nor afterwards.
 //
-// Safe to run twice: kept issues lose the label once, timed-out issues are skipped.
+// Safe to run twice: kept issues lose the label once, timed-out issues are skipped, and a
+// nudged issue is not nudged again until nudgeEveryDays have passed. Both nudge checks allow 12
+// hours of slack, so a daily run that starts a little early still counts the day.
 // Usage: node sweep.mjs [--push] [--remote origin] [--today D] [--now ISO] [--out file]
 import { writeFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -124,22 +126,29 @@ export function runSweep(root, { push = false, remote = 'origin', env, now = new
   // 3. Reminders for the champion. Skips issues that are (or just became) timed out.
   const nudged = [];
   const justTimedOut = new Set(timedOut.map((t) => t.issue));
+  const SLACK = 12 * 60 * 60 * 1000; // the daily cron drifts by minutes; do not lose a day to it
   for (const issue of listIssues(root, env, { state: 'open', label: 'pending-approval' })) {
     if (issue.labels.includes(TIMED_OUT_LABEL) || justTimedOut.has(issue.number)) continue;
-    const created = new Date(issue.createdAt).getTime();
-    if (!Number.isFinite(created)) continue;
-    const age = now.getTime() - created;
-    if (age < pendingFlagDays * DAY || age >= approvalTimeoutDays * DAY) continue;
-    const last = readMarkers(issue.comments, 'nudge', bot)
-      .map((m) => ({ at: new Date(m.fields.at).getTime(), count: Number.parseInt(m.fields.count, 10) || 0 }))
-      .filter((m) => Number.isFinite(m.at))
-      .sort((a, b) => a.at - b.at).at(-1);
-    if (last && now.getTime() < last.at + nudgeEveryDays * DAY) continue;
-    const days = Math.floor(age / DAY);
-    const m = parseIssueBody(issue.body);
-    comment(root, env, issue.number, `${marker('nudge', { at: isoNoMs(now), count: (last?.count ?? 0) + 1 })}\nReminder sent to the champion: waiting ${days} days.`);
-    editLabels(root, env, issue, { add: [NUDGE_LABEL] });
-    nudged.push({ issue: issue.number, department: m?.department ?? '', days });
+    try {
+      const created = new Date(issue.createdAt).getTime();
+      if (!Number.isFinite(created)) continue;
+      const age = now.getTime() - created;
+      if (age < pendingFlagDays * DAY - SLACK || age >= approvalTimeoutDays * DAY) continue;
+      const last = readMarkers(issue.comments, 'nudge', bot)
+        .map((m) => ({ at: new Date(m.fields.at).getTime(), count: Number.parseInt(m.fields.count, 10) || 0 }))
+        .filter((m) => Number.isFinite(m.at))
+        .sort((a, b) => a.at - b.at).at(-1);
+      if (last && now.getTime() < last.at + nudgeEveryDays * DAY - SLACK) continue;
+      const days = Math.floor(age / DAY);
+      const m = parseIssueBody(issue.body);
+      // Label first: a failure between the two leaves a reminder without a marker (one extra
+      // nudge at worst), never a marker without a reminder.
+      editLabels(root, env, issue, { add: [NUDGE_LABEL] });
+      comment(root, env, issue.number, `${marker('nudge', { at: isoNoMs(now), count: (last?.count ?? 0) + 1 })}\nReminder sent to the champion: waiting ${days} days.`);
+      nudged.push({ issue: issue.number, department: m?.department ?? '', days });
+    } catch (e) {
+      onError({ issue: issue.number, label: NUDGE_LABEL, error: e?.constructor?.name ?? 'Error' });
+    }
   }
   return { kept, timedOut, reprocessed, nudged };
 }

@@ -169,3 +169,12 @@ test('nudge: markers from non-bot users are ignored', () => {
   assert.deepEqual(r.nudged.map((n) => n.issue), [2]);
   assert.deepEqual(nudges(fx).map((m) => m.fields.count), ['1']);
 });
+
+test('nudge: a sweep a little before the exact time still counts the day (cron drift)', () => {
+  const fx = setup();
+  fx.gh.update((s) => { s.issues.find((i) => i.number === 2).createdAt = '2026-12-10T07:00:00Z'; });
+  const at = new Date('2026-12-13T06:23:00Z');
+  fx.gh.setNow(at.toISOString());
+  const r = runSweep(fx.root, { ...opts(fx), now: at, today: '2026-12-13' });
+  assert.deepEqual(r.nudged.map((n) => n.issue), [2]);
+});

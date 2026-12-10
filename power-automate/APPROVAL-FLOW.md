@@ -118,10 +118,9 @@ may conflict; the issue then gets a comment asking an admin to fix it by hand.
 
 ## Flow 3: reminders
 
-When an approval has waited 3 days (and every 7 days after that, until it times out) the daily
+When an approval has waited 3 days by default (`thresholds.pendingFlagDays`), and every 7 days by default (`thresholds.nudgeEveryDays`) after that until it times out, the daily
 sweep adds the label `nudge-due` to the issue. This flow sends the champion the same question
-again and then removes the label. The sweep never does both for the same reminder, so a
-reminder is sent once.
+again and then removes the label. The sweep adds the label once per reminder and the flow removes it before sending, so each reminder is sent once.
 
 Trigger: **Recurrence**, every 15 minutes. Standard connectors only (GitHub, Approvals).
 

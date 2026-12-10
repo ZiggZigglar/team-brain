@@ -1,6 +1,7 @@
 # team-brain daily sweep: ends undo windows after 7 days (no answer = Keep), marks approvals
 # that waited 28 days as timed-out, asks for a reminder (label nudge-due) once an approval has
-# waited 3 days and then every 7 days, and re-runs approved/rejected/undo labels whose workflow
+# waited 3 days by default (thresholds.pendingFlagDays) and then every 7 days by default
+# (thresholds.nudgeEveryDays), and re-runs approved/rejected/undo labels whose workflow
 # run was dropped or failed. See tools/sweep.mjs for how ages are measured.
 # Everything it does with GITHUB_TOKEN (labels, comments, the log commit) starts no other
 # workflow, and nothing depends on that.
