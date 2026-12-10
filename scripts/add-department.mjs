@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Add a department to an existing team-brain. Run `node scripts/setup.mjs` first.
 // Answers file: { "name": "finance", "title": "Finance", "champion": { "name": "...", "email": "..." } }
+import './lib/check-node.mjs';
 import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { resolve } from 'node:path';

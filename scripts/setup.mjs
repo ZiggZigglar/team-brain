@@ -3,6 +3,7 @@
 // the main repo's working copy, writes .team-brain/config.json, fills the workflow auth
 // placeholders, creates labels, and sets secrets. Safe to run again. Nothing is pushed unless
 // you pass --push. Run `node scripts/setup.mjs --help`.
+import './lib/check-node.mjs';
 import { readFileSync, existsSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
@@ -12,7 +13,7 @@ import { readAnswers, writeAnswers, ANSWERS_FILE, ANSWERS_EXTRA_KEYS, AUTH_MODES
 import {
   Context, checkPrerequisites, fullName, ensureRepo, ensureWorkdir, commitAll, finishRepo, ensureLabels, ensureVariable,
   ensureSecrets, requiredSecrets, checkOwner, mergeDepartments, syncMainRepo, syncInboxRepo, normalizeDepartments, readExistingConfig, resolveDir,
-  LABELS, deptLabel, authPlan, AUTH_SETTINGS_DEFAULTS, keepRepoSettings, keptMessage,
+  LABELS, deptLabel, INBOX_TOKEN_STEPS, defaultDir, insidePackageWarning, authPlan, AUTH_SETTINGS_DEFAULTS, keepRepoSettings, keptMessage,
 } from '../lib/brain-setup.mjs';
 
 const USAGE = `Usage: node scripts/setup.mjs [--answers <file>] [--dry-run] [--push]
@@ -41,6 +42,7 @@ function makePrompter() {
     },
     async secret(name) {
       if (!process.stdin.isTTY) return '';
+      if (name === 'TEAM_BRAIN_INBOX_TOKEN') process.stdout.write(`\nHow to make ${name}:\n${INBOX_TOKEN_STEPS.map((l) => `  ${l}`).join('\n')}\n`);
       process.stdout.write(`Value for ${name} (typing is hidden; press Enter to skip): `);
       muted.on = true;
       const v = await rl.question('');
@@ -62,8 +64,8 @@ async function interview(p, saved) {
   a.org = await p.ask('GitHub organization (or your own username)?', d.org);
   a.mainRepo = await p.ask('Name of the main (knowledge) repo?', d.mainRepo ?? 'brain');
   a.inboxRepo = await p.ask('Name of the inbox repo?', d.inboxRepo ?? 'brain-inbox');
-  a.workdir = await p.ask('Folder for the main repo on this computer?', d.workdir ?? `./${a.mainRepo.split('/').pop()}`);
-  a.inboxWorkdir = await p.ask('Folder for the inbox repo on this computer?', d.inboxWorkdir ?? `./${a.inboxRepo.split('/').pop()}`);
+  a.workdir = await p.ask('Folder for the main repo on this computer?', d.workdir ?? defaultDir(a.mainRepo));
+  a.inboxWorkdir = await p.ask('Folder for the inbox repo on this computer?', d.inboxWorkdir ?? defaultDir(a.inboxRepo));
   a.approvals = { ...(d.approvals ?? {}) };
   a.approvals.admins = (await p.ask('GitHub logins of approval admins (comma separated)?', (d.approvals?.admins ?? []).join(','))).split(',').map((x) => x.trim()).filter(Boolean);
   a.approvals.serviceAccount = await p.ask('GitHub login the approval flow signs in with (Enter to leave empty until the flow exists)?', d.approvals?.serviceAccount ?? '');
@@ -149,6 +151,7 @@ async function main() {
   const inboxRepo = fullName(early.org, early.inboxRepo);
   const mainDir = resolveDir(early.workdir, mainRepo);
   const inboxDir = resolveDir(early.inboxWorkdir, inboxRepo);
+  for (const d of [mainDir, inboxDir]) { const w = insidePackageWarning(d); if (w) say(w); }
 
   // Fill department defaults, validate, and save the answers (gitignored).
   // Hand edits in the repo config (for example approvals.serviceAccount) are kept for every

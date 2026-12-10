@@ -620,3 +620,61 @@ test('setup pre-creates the labels the Power Automate flows use, with descriptio
     assert.ok(l.description.length > 10 && /^[0-9A-F]{6}$/.test(l.color), name);
   }
 });
+
+// ---- small fixes (2026-12-10)
+
+test('the .gitignore keeps the brain folders out and no longer hides .superpowers', () => {
+  const lines = get(ROOT, '.gitignore').split('\n');
+  assert.ok(lines.includes('/brain/') && lines.includes('/brain-inbox/'));
+  assert.ok(!lines.includes('.superpowers/'));
+});
+
+test('the package test workflow runs npm test on push and pull_request with read-only access', () => {
+  const y = get(ROOT, '.github/workflows/test.yml');
+  assert.match(y, /^on:\n  push:\n  pull_request:/m);
+  assert.match(y, /permissions:\n  contents: read/);
+  assert.match(y, /run: npm test/);
+  assert.match(y, /actions\/setup-node@v4/);
+  assert.match(y, /'22\.18', '24'/);
+});
+
+test('checkNodeVersion compares against 22.18.0', async () => {
+  const { checkNodeVersion } = await import('../scripts/lib/check-node.mjs');
+  for (const v of ['22.18.0', '23.0.0', '100.0.0']) assert.equal(checkNodeVersion(v), null, v);
+  for (const v of ['22.17.9', '21.99.0']) {
+    assert.equal(checkNodeVersion(v), `team-brain needs Node.js 22.18 or newer. This computer has ${v}. Install a newer Node.js from https://nodejs.org and run setup again.`);
+  }
+});
+
+test('the node check is the first import of both scripts', () => {
+  for (const f of ['setup.mjs', 'add-department.mjs']) {
+    const first = get(ROOT, `scripts/${f}`).split('\n').find((l) => l.startsWith('import '));
+    assert.equal(first, "import './lib/check-node.mjs';", f);
+  }
+});
+
+test('default folders sit next to the package folder, and a folder inside it gets a warning', async () => {
+  const { defaultDir, resolveDir, insidePackageWarning } = await import('../lib/brain-setup.mjs');
+  assert.equal(defaultDir('acme/brain'), '../brain');
+  assert.equal(resolveDir(undefined, 'acme/brain'), join(ROOT, '..', 'brain'));
+  assert.equal(insidePackageWarning(join(ROOT, '..', 'brain'), ROOT), null);
+  assert.equal(insidePackageWarning(join(ROOT, '..', 'team-brain-other'), ROOT), null);
+  assert.match(insidePackageWarning(join(ROOT, 'brain'), ROOT), /inside the team-brain package folder.*new files in the package repo/);
+  assert.match(insidePackageWarning(ROOT, ROOT), /Warning/);
+});
+
+const DASH = String.fromCharCode(0x2014);
+test('the inbox token steps are in the README, mention only the inbox repo, and have no em dash', async () => {
+  const { INBOX_TOKEN_STEPS } = await import('../lib/brain-setup.mjs');
+  const readme = get(ROOT, 'README.md');
+  assert.match(readme, /## Create the inbox token/);
+  for (const line of INBOX_TOKEN_STEPS) { assert.ok(readme.includes(line), line); assert.ok(!line.includes(DASH)); }
+  assert.ok(INBOX_TOKEN_STEPS.some((l) => /Only select repositories/.test(l) && /inbox repo only/.test(l)));
+  assert.ok(!readme.includes(DASH));
+});
+
+test('README has the cost estimate section', () => {
+  const readme = get(ROOT, 'README.md');
+  assert.match(readme, /## What the nightly Claude run costs \(estimate\)/);
+  assert.match(readme, /rough estimate/);
+});

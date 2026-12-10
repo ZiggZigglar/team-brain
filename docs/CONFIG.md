@@ -56,7 +56,7 @@ changed them.
 | `org` | The GitHub organization (or your own username) that owns the repos. |
 | `mainRepo` | Name of the brain repo (setup asks, default `brain`). |
 | `inboxRepo` | Name of the inbox repo (default `brain-inbox`). |
-| `workdir`, `inboxWorkdir` | Folders on your computer for the two repos (default `./<repo name>`). |
+| `workdir`, `inboxWorkdir` | Folders on your computer for the two repos (default `../<repo name>`, next to the package folder). Setup warns if you pick a folder inside the package folder. |
 | `authSettings.awsRegion` | Bedrock only. Default `us-east-1`. |
 | `authSettings.gcpProject`, `authSettings.gcpRegion` | Vertex only. Region default `us-east5`; the project id is required. |
 | `authSettings.foundryBaseUrl` | Foundry only. The endpoint URL, for example `https://<resource>.services.ai.azure.com`. |
@@ -71,7 +71,7 @@ changed them.
 | `AWS_ROLE_TO_ASSUME` | `auth: bedrock` |
 | `GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_SERVICE_ACCOUNT` | `auth: vertex` |
 | `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` | `auth: foundry` |
-| `TEAM_BRAIN_INBOX_TOKEN` | Reading and pushing to the inbox repo (always) |
+| `TEAM_BRAIN_INBOX_TOKEN` | Reading and pushing to the inbox repo (always). A fine-grained token for the inbox repo only, Contents read and write. Steps: the "Create the inbox token" section of the README. |
 | `TEAMS_WEBHOOK_URL` | Teams notices and the digest (optional) |
 | `SP_TENANT_ID`, `SP_CLIENT_ID`, `SP_CLIENT_SECRET` | SharePoint publishing (optional) |
 | variable `TEAM_BRAIN_INBOX_REPO` | The inbox repo as `owner/name` (not secret) |

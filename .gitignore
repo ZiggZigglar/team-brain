@@ -1,6 +1,7 @@
 node_modules/
 team-brain.config.json
-.superpowers/
+/brain/
+/brain-inbox/
 docs/superpowers/
 *.log
 .DS_Store
