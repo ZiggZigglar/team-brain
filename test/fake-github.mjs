@@ -2,8 +2,10 @@ import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
 
 // A fake GitHub REST API for MCP handler tests. Injected as ctx.github.fetch; never touches the network.
-export function fakeGithub({ owner = 'bluebird', mainRepo = 'brain', inboxRepo = 'brain-inbox', branch = 'main', files = {}, commits = [], truncated = false } = {}) {
-  // A file value is text, or { symlink: 'target' } for a symlink.
+export function fakeGithub({ owner = 'bluebird', mainRepo = 'brain', inboxRepo = 'brain-inbox', branch = 'main', files = {}, commits = [], truncated = false, omitFromTree = [] } = {}) {
+  // A file value is text, or { symlink: 'target' } for a symlink. Paths in `omitFromTree` exist
+  // but are left out of the tree listing, like files past GitHub's limit on a truncated tree.
+  const omitted = new Set(omitFromTree);
   const main = new Map(Object.entries(files));
   const text = (v) => (typeof v === 'string' ? v : v.symlink);
   const shaOf = (v) => createHash('sha1').update(text(v)).digest('hex');
@@ -45,7 +47,7 @@ export function fakeGithub({ owner = 'bluebird', mainRepo = 'brain', inboxRepo =
       return json(200, { type: 'file', path, encoding: 'base64', content: Buffer.from(v).toString('base64') });
     }
     if (rest.startsWith('git/trees/') && repo === mainRepo) {
-      return json(200, { truncated, tree: [...store].map(([p, v]) => ({ path: p, type: 'blob', sha: shaOf(v), mode: typeof v === 'string' ? '100644' : '120000' })) });
+      return json(200, { truncated, tree: [...store].filter(([p]) => !omitted.has(p)).map(([p, v]) => ({ path: p, type: 'blob', sha: shaOf(v), mode: typeof v === 'string' ? '100644' : '120000' })) });
     }
     const bm = /^git\/blobs\/(.+)$/.exec(rest);
     if (bm && repo === mainRepo) {

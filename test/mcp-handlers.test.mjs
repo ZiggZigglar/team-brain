@@ -270,3 +270,18 @@ test('why archive is a reserved department name: search hides any path with an a
   const r = await search({ query: 'pallet quote' }, makeCtx(fake));
   assert.ok(!r.results.some((x) => x.path.startsWith('departments/archive/')));
 });
+
+test('read_note on a truncated tree: an omitted in-repo symlink is refused, an omitted note is served', async () => {
+  const fake = fakeGithub({
+    truncated: true,
+    omitFromTree: ['departments/sales/link.md', 'departments/sales/far.md'],
+    files: { ...notes, 'departments/sales/far.md': '- 2026-12-01 (Jane Doe, via MCP): Far lot opens at 5 AM.\n', 'departments/sales/link.md': { symlink: '../finance/budget.md' } },
+  });
+  const link = await readNote({ path: 'departments/sales/link.md' }, makeCtx(fake));
+  assert.equal(link.ok, false, 'GitHub answers with the target path; the exact-path check refuses it');
+  assert.ok(!JSON.stringify(link).includes('budget is approved'));
+  assert.ok(fake.calls.some((c) => c.path.includes('/contents/departments/sales/link.md')), 'the contents fallback was reached');
+  const far = await readNote({ path: 'departments/sales/far.md' }, makeCtx(fake));
+  assert.equal(far.ok, true);
+  assert.match(JSON.stringify(far), /Far lot opens at 5 AM/);
+});
