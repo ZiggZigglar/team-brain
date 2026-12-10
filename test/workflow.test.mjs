@@ -121,6 +121,12 @@ test('push gates everything that reaches GitHub or the inbox; issues only after 
   for (const i of [publish, notify, inbox]) {
     assert.match(s[i].body, /if: [^\n]*steps\.push\.outcome == 'success'/, s[i].name);
   }
+  // Notices and inbox cleanup also need a publish that finished (it prunes processed.txt).
+  for (const i of [notify, inbox]) assert.match(s[i].body, /if: [^\n]*steps\.publish\.outcome == 'success'/, s[i].name);
+  // Post and push record under the night the editor was told, even across midnight.
+  assert.match(s[post].body, /--today "\$\{\{ steps\.cfg\.outputs\.night \}\}"/);
+  assert.match(s[push].body, /--today "\$\{\{ steps\.cfg\.outputs\.night \}\}"/);
+  assert.match(s[publish].body, /--today "\$\{\{ steps\.cfg\.outputs\.night \}\}"/);
   assert.match(s[publish].body, /id: publish/);
   assert.match(s[publish].body, /nightly\.mjs publish [^\n]*--push/);
   assert.match(s[publish].body, /GH_TOKEN: \$\{\{ secrets\.GITHUB_TOKEN \}\}/);

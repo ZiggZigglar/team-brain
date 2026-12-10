@@ -283,6 +283,27 @@ export function stepPublish(o) {
   const recPath = join(o.root, run.record);
   const rec = withIssues(readJson(recPath, {}), pub);
   rec.healthy = rec.healthy === true && pub.alerts.length === 0;
+
+  // Items behind a waiting change or a question that did not get its branch or issue stay in
+  // the inbox and are filed again next night (the change never reached the default branch, so
+  // nothing is filed twice). A merged change already landed: refiling it could only be
+  // rejected (its line or target is already there), so its item is consumed and the
+  // issue-failed alert tells the admin to open the issue by hand.
+  const failed = new Set(pub.alerts.filter((a) => a.kind === 'branch-push-failed' || a.kind === 'issue-failed').map((a) => a.id));
+  const keep = new Set();
+  for (const c of applied.pending.issues ?? []) {
+    if (failed.has(c.id) && (c.waits || c.type === 'question')) for (const id of c.sources ?? []) keep.add(id);
+  }
+  if (keep.size) {
+    const { items } = loadInboxItemsChecked(itemsDir(o));
+    const keepPaths = new Set([...keep].filter((id) => items[id]).map((id) => `inbox/${items[id].path}`));
+    const processedPath = workFile(o, 'processed.txt');
+    const list = existsSync(processedPath) ? readFileSync(processedPath, 'utf8').split('\n').filter(Boolean) : [];
+    const pruned = list.filter((p) => !keepPaths.has(p));
+    writeFileSync(processedPath, pruned.length ? `${pruned.join('\n')}\n` : '');
+    rec.processed = (rec.processed ?? []).filter((p) => !keepPaths.has(p));
+    rec.retained = [...new Set([...(rec.retained ?? []), ...[...keepPaths].filter((p) => list.includes(p))])];
+  }
   writeJson(recPath, rec);
   if (pub.alerts.length) {
     const alertPath = join(o.root, run.alerts);
@@ -383,7 +404,8 @@ function main(argv) {
       const r = stepPublish(o);
       output({ healthy: r.healthy });
       print(r);
-      if (r.pushed === false) { process.stderr.write('The run record update (issue addresses) could not be pushed; the issues were opened.\n'); return 1; }
+      // Not a step failure: the issues exist, so the inbox cleanup (pruned list) must still run.
+      if (r.pushed === false) process.stdout.write('::warning::The run record update (issue addresses) could not be pushed; the issues were opened.\n');
       return 0;
     }
     case 'finish':

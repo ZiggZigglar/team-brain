@@ -63,7 +63,12 @@ runs twice. A manual run (Run workflow in the Actions tab) always goes.
    filed twice).
 9. Publish, only after a successful push. Waiting branches are pushed, every change and
    question gets its GitHub issue, Teams notices go out, and the processed inbox files are
-   removed from the inbox repo.
+   removed from the inbox repo. If a waiting branch or an issue cannot be created (for
+   example during a GitHub outage), the inbox items behind that waiting change or question
+   stay in the inbox and are filed again the next night, and the admin is alerted. A change
+   that was already merged keeps its place in the notes; the alert names it so the admin can
+   open its issue by hand (without the issue there is no undo window). If the publish step
+   itself crashes, nothing is removed from the inbox.
 
 To run the editor again on the same day, start the workflow by hand. The rerun gets its own
 record (`.editor/runs/<night>-2.json`), and a waiting branch whose name is already taken gets

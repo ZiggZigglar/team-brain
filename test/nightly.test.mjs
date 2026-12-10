@@ -392,3 +392,67 @@ test('publish uses the night the changes were applied for, even after midnight',
   const bodies = fx.gh.calls().filter((c) => c.argv[0] === 'issue' && c.argv[1] === 'create').map((c) => c.body);
   assert.ok(bodies.length > 0 && bodies.every((b) => /^night: 2026-12-10$/m.test(b)), JSON.stringify(bodies.map((b) => b.slice(0, 200))));
 });
+
+// Re-review item 1: items behind a change or question that did not get published stay in the inbox.
+const processedList = (fx) => readFileSync(join(fx.work, 'processed.txt'), 'utf8').split('\n').filter(Boolean);
+const ANA1 = 'inbox/finance/20261209T150000Z-ana1.md';
+const BOT1 = 'inbox/sales/20261209T150000Z-bot1.md';
+const DANA1 = 'inbox/sales/20261209T150000Z-dana1.md';
+
+test('publish: a waiting branch that cannot be pushed keeps its source item in the inbox', () => {
+  const fx = fixture();
+  const { origin } = withOrigin(fx);
+  stepPrescan(fx.opts);
+  writeProposals(fx);
+  stepPost(fx.opts);
+  assert.ok(processedList(fx).includes(ANA1));
+  // Someone else's brain/<night>/p3 appears on the remote after the checkout: the push is rejected.
+  const other = tmp();
+  execFileSync('git', ['clone', '-q', origin, other]);
+  g(other, 'checkout', '-q', '-b', `brain/${NIGHT}/p3`);
+  g(other, '-c', 'user.name=O', '-c', 'user.email=o@bluebird.example', 'commit', '-q', '--allow-empty', '-m', 'other');
+  g(other, 'push', '-q', 'origin', `brain/${NIGHT}/p3`);
+  assert.equal(stepPush(fx.opts).status, 'pushed');
+  const pub = stepPublish({ ...fx.opts, push: true });
+  assert.deepEqual(pub.alerts.map((a) => [a.kind, a.id]), [['branch-push-failed', 'p3']]);
+  assert.equal(pub.healthy, false);
+  const list = processedList(fx);
+  assert.ok(!list.includes(ANA1), 'the waiting change refiles next night');
+  assert.ok(list.includes(DANA1), 'the merged change is consumed');
+  const rec = JSON.parse(get(fx.root, `.editor/runs/${NIGHT}.json`));
+  assert.ok(rec.retained.includes(ANA1) && !rec.processed.includes(ANA1));
+});
+
+function failingIssueGh(fx) {
+  const bin = join(tmp(), 'bin');
+  put(bin, 'gh', `#!/usr/bin/env node\nconst a = process.argv.slice(2);\nif (a[0] === 'issue' && a[1] === 'create') process.exit(1);\n`);
+  execFileSync('chmod', ['755', join(bin, 'gh')]);
+  return { ...fx.opts.env, PATH: `${bin}:${process.env.PATH}` };
+}
+
+test('publish: when issues cannot be opened, waiting changes and questions refile; merged changes do not', () => {
+  const fx = fixture();
+  withOrigin(fx);
+  stepPrescan(fx.opts);
+  writeProposals(fx);
+  stepPost(fx.opts);
+  stepPush(fx.opts);
+  const pub = stepPublish({ ...fx.opts, push: true, env: failingIssueGh(fx) });
+  assert.deepEqual(pub.alerts.map((a) => a.kind), ['issue-failed', 'issue-failed', 'issue-failed']);
+  const list = processedList(fx);
+  assert.ok(!list.includes(ANA1), 'waiting change (p3) refiles');
+  assert.ok(!list.includes(BOT1), 'question (p2) refiles');
+  // The merged supersede already landed: refiling it would only be rejected (its target is struck),
+  // so its item is consumed and the admin gets the issue-failed alert to open the issue by hand.
+  assert.ok(list.includes(DANA1));
+});
+
+test('publish CLI: a publish that throws exits non-zero (the workflow then skips inbox cleanup)', () => {
+  const fx = fixture();
+  stepPrescan(fx.opts);
+  writeProposals(fx);
+  stepPost(fx.opts);
+  put(fx.work, 'run.json', '{ broken');
+  const cli = spawnSync(process.execPath, [SCRIPT, 'publish', '--root', fx.root, '--work', fx.work], { encoding: 'utf8', env: fx.gh.env });
+  assert.notEqual(cli.status, 0);
+});
