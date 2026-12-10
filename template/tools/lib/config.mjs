@@ -46,19 +46,44 @@ export function applyDefaults(raw) {
   };
 }
 
+const KNOWN = {
+  top: ['company', 'timezone', 'admin', 'auth', 'departments', 'editor', 'access', 'allowContactEmails', 'sharepoint', 'approvals', 'thresholds'],
+  person: ['name', 'email'],
+  department: ['name', 'title', 'champion', 'addedOn'],
+  editor: ['model', 'maxTurns'],
+  sharepoint: ['enabled', 'siteId', 'driveId', 'privateSite'],
+  approvals: ['serviceAccount', 'admins', 'botLogin'],
+  thresholds: Object.keys(DEFAULT_THRESHOLDS),
+};
+
+/** Report keys that are not in the known list, so a typo is not silently ignored. */
+function checkKeys(obj, known, path, errors) {
+  if (!isObj(obj)) return;
+  for (const k of Object.keys(obj)) if (!known.includes(k)) errors.push(`unknown field ${path ? `${path}.` : ''}${k}`);
+}
+
 function checkPerson(p, path, errors) {
   if (!isObj(p)) {
     errors.push(`${path} must be an object with name and email`);
     return;
   }
+  checkKeys(p, KNOWN.person, path, errors);
   if (!isStr(p.name)) errors.push(`${path}.name is required`);
   if (!isStr(p.email) || !EMAIL.test(p.email)) errors.push(`${path}.email must be a valid email address`);
 }
 
-/** Validate a config (with defaults applied). Returns a list of readable errors. */
-export function validateConfig(c) {
+/**
+ * Validate a config (with defaults applied). Returns a list of readable errors.
+ * `extraKeys` lists top-level keys that are allowed besides the company fields (setup answers).
+ */
+export function validateConfig(c, { extraKeys = [] } = {}) {
   const errors = [];
   if (!isObj(c)) return ['config must be a JSON object'];
+  checkKeys(c, [...KNOWN.top, ...extraKeys], '', errors);
+  checkKeys(c.editor, KNOWN.editor, 'editor', errors);
+  checkKeys(c.sharepoint, KNOWN.sharepoint, 'sharepoint', errors);
+  checkKeys(c.approvals, KNOWN.approvals, 'approvals', errors);
+  checkKeys(c.thresholds, KNOWN.thresholds, 'thresholds', errors);
 
   if (!isStr(c.company)) errors.push('company is required (the company name)');
   if (!isValidTimezone(c.timezone)) errors.push(`timezone must be an IANA timezone like "America/Chicago" (got ${JSON.stringify(c.timezone)})`);
@@ -73,6 +98,7 @@ export function validateConfig(c) {
     c.departments.forEach((d, i) => {
       const p = `departments[${i}]`;
       if (!isObj(d)) { errors.push(`${p} must be an object`); return; }
+      checkKeys(d, KNOWN.department, p, errors);
       if (!isStr(d.name) || !DEPT_NAME.test(d.name)) {
         errors.push(`${p}.name must be lowercase letters, digits and dashes (got ${JSON.stringify(d.name)})`);
       } else if (RESERVED_DEPARTMENTS.includes(d.name)) {

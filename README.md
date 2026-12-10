@@ -147,6 +147,7 @@ workflow by hand (the Actions tab, "Run workflow") and watch it.
 ```
 README.md, LICENSE, package.json   this file, MIT license, scripts (npm test, npm run demo)
 scripts/       setup.mjs, add-department.mjs, demo.mjs, sync-scanner.mjs, stand-in-editor.mjs
+  scripts/lib/   the fake `gh` the demo and tests use (fake-gh.mjs)
 lib/           helpers used by the setup scripts
 template/      what setup copies into the company's main repo
   CLAUDE.md, INDEX.md         the repo's house rules and generated index

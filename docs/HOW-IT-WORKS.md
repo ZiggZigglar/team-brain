@@ -37,7 +37,7 @@ step skips the run that is not 2 AM local.
 
 1. Pre-scan (no AI). Every inbox item goes through the safety scanner. Flagged items are
    deleted from the inbox checkout before Claude runs, so the editor never reads them. The
-   admin gets an alert with the item id and the rule name only.
+   admin gets an alert with the item id and the rule name only. (Alerts: if the optional `TEAMS_WEBHOOK_URL` secret is set, they arrive as a Teams notice; otherwise they are a file in `.editor/alerts/` in the brain repo, and a night that needs attention shows as a red run in GitHub Actions.)
 2. Claude reads the clean items and the existing notes and writes one file,
    `.editor/proposals.json`. It can read files and write that one file, nothing else: no
    shell, no web, no subagents, no MCP tools, and it cannot read `.git` folders. Its rules
@@ -45,14 +45,13 @@ step skips the run that is not 2 AM local.
 3. Workspace check. If Claude changed any file other than the proposals file, the night is
    thrown away.
 4. Validate. A plain script checks every entry. It rejects a line whose author, door or date
-   does not match the inbox items it came from, whose words are not mostly from those items
-   (and whose numbers are not all from them), or that contains a secret. A newer agent line
+   does not match the inbox items it came from, with fewer than half of its words, or any number, not found in those items, or that contains a secret. A newer agent line
    aimed at a person's fact becomes a question instead of a change.
 5. Apply. Each valid change gets its own branch (`brain/<night>/<id>`), commit and GitHub
    issue. Questions become issues only.
 6. Guard. The fact-loss guard compares before and after. If any fact line vanished (a struck
    line counts as present) or a note shrank by more than 10 percent, everything the night did
-   is thrown away and the admin is alerted.
+   is thrown away and the admin is alerted (see the note on alerts in step 2).
 7. Housekeeping. Old facts get a `[stale]` marker, struck lines older than 30 days move to
    the department's `archive/` folder, `INDEX.md` files are rebuilt from each note's labels,
    a run record is written, and processed inbox files are removed from the inbox repo.

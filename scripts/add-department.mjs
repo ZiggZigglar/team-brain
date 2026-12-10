@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { resolve } from 'node:path';
 import { parseArgs, HELP_TEXT } from '../lib/args.mjs';
-import { readAnswers, writeAnswers, ANSWERS_FILE, applyDefaults, validateConfig } from '../lib/config.mjs';
+import { readAnswers, writeAnswers, ANSWERS_FILE, ANSWERS_EXTRA_KEYS, applyDefaults, validateConfig } from '../lib/config.mjs';
 import { todayIn } from '../lib/dates.mjs';
 import {
   Context, checkPrerequisites, fullName, ensureLabels, ensureDepartment, commitAll, finishRepo, deptLabel, configJson, resolveDir,
@@ -55,7 +55,7 @@ async function main() {
   const existing = saved.departments.find((d) => d.name === input.name);
   const dept = existing ?? { name: input.name, title: input.title ?? input.name, champion: input.champion, addedOn: todayIn(saved.timezone) };
   const next = existing ? saved : { ...saved, departments: [...saved.departments, dept] };
-  const errors = validateConfig(applyDefaults(next));
+  const errors = validateConfig(applyDefaults(next), { extraKeys: ANSWERS_EXTRA_KEYS });
   if (errors.length) throw new Error(`Cannot add this department:\n${errors.map((e) => `  - ${e}`).join('\n')}`);
 
   if (existing) say(`  department ${dept.name} already exists in the answers`);

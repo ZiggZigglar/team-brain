@@ -8,7 +8,7 @@ import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
 import { resolve } from 'node:path';
 import { parseArgs, HELP_TEXT } from '../lib/args.mjs';
-import { readAnswers, writeAnswers, ANSWERS_FILE, AUTH_MODES, validateConfig, applyDefaults } from '../lib/config.mjs';
+import { readAnswers, writeAnswers, ANSWERS_FILE, ANSWERS_EXTRA_KEYS, AUTH_MODES, validateConfig, applyDefaults } from '../lib/config.mjs';
 import {
   Context, checkPrerequisites, fullName, ensureRepo, ensureWorkdir, commitAll, finishRepo, ensureLabels, ensureVariable,
   ensureSecrets, requiredSecrets, checkOwner, mergeDepartments, syncMainRepo, syncInboxRepo, normalizeDepartments, readExistingConfig, resolveDir,
@@ -148,7 +148,7 @@ async function main() {
   if (merged.kept.length) say(`  kept department(s) already in the repo config but missing from your answers: ${merged.kept.join(', ')}`);
   answers = { ...answers, departments: merged.departments };
   answers = applyDefaults(answers);
-  const errors = validateConfig(answers);
+  const errors = validateConfig(answers, { extraKeys: ANSWERS_EXTRA_KEYS });
   if (errors.length) throw new Error(`Invalid answers:\n${errors.map((e) => `  - ${e}`).join('\n')}`);
   authPlan(answers.auth, answers.authSettings); // validates provider settings early
   if (!args.dryRun) writeAnswers(ANSWERS_FILE, answers);

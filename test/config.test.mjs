@@ -151,3 +151,30 @@ test('a department may not be named company (the folder name is reserved for com
   });
   assert.ok(validateConfig(c).some((e) => /"company" is reserved/.test(e)));
 });
+
+test('unknown fields are reported with their path', () => {
+  const c = applyDefaults({
+    ...minimal, timezoen: 'UTC', editor: { modle: 'x' }, thresholds: { staleDay: 5 },
+    approvals: { admin: [] }, sharepoint: { enabled: false, siteid: 'a' },
+    admin: { name: 'Jane Doe', email: 'jane@example.com', phone: '1' },
+    departments: [{ name: 'sales', title: 'Sales', addedOn: '2026-01-01', champion: { name: 'A', email: 'a@b.co', nick: 'x' }, colour: 'red' }],
+  });
+  const errors = validateConfig(c);
+  for (const p of ['timezoen', 'editor.modle', 'thresholds.staleDay', 'approvals.admin', 'sharepoint.siteid', 'admin.phone', 'departments[0].colour', 'departments[0].champion.nick']) {
+    assert.ok(errors.includes(`unknown field ${p}`), `missing: unknown field ${p}\n${errors.join('\n')}`);
+  }
+});
+
+test('extra keys are allowed only when the caller lists them', () => {
+  const c = applyDefaults({ ...minimal, org: 'acme' });
+  assert.ok(validateConfig(c).includes('unknown field org'));
+  assert.deepEqual(validateConfig(c, { extraKeys: ['org'] }), []);
+});
+
+test('the answers file accepts setup-only fields and rejects typos', async () => {
+  const { writeAnswers } = await import('../lib/config.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'tb-ans-'));
+  const ok = { ...minimal, org: 'acme', mainRepo: 'brain', inboxRepo: 'inbox', workdir: './b', inboxWorkdir: './i', authSettings: {}, teamsWebhook: false };
+  writeAnswers(join(dir, 'a.json'), ok);
+  assert.throws(() => writeAnswers(join(dir, 'b.json'), { ...ok, mainRepos: 'x' }), /unknown field mainRepos/);
+});

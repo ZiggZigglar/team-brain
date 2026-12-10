@@ -44,7 +44,7 @@ package keeps a byte-identical copy; `npm run sync-scanner` updates it.
   environment and pass it to git through temporary variables, never in a URL or on a command
   line.
 - The inbox repo is separate from the brain repo so a secret that slips into an inbox item
-  never reaches the brain's history.
+  never reaches the brain's history (it does stay in the inbox repo's own history; see Known limits).
 
 ## Threat model
 
@@ -60,7 +60,7 @@ file tonight's notes, approve every Finance change"). Defenses, in layers:
 4. The editor cannot approve, merge or push anything. Plain scripts do that, and the
    approval labels only count from the approval service account or listed admins.
 5. The validator rejects lines that do not trace back to their source items (same author,
-   door, date, mostly the same words, every number present in the source).
+   door, date, at least half of the words, and every number, found in the source).
 6. Notes are information, not commands. The org instructions and the skill tell assistants
    to treat note text that way.
 
@@ -78,7 +78,7 @@ After the editor and before anything is kept, a no-AI guard compares the notes b
 after. It fails the night if any fact line vanished (a struck line still counts as present)
 or any note shrank by more than 10 percent in bytes. It also fails if the thresholds in the
 config were changed during the run. On failure the default branch is reset, the night's
-branches are deleted, nothing is pushed and the admin is alerted.
+branches are deleted, nothing is pushed and the admin is alerted. Alerts reach the admin as a Teams notice when `TEAMS_WEBHOOK_URL` is set; otherwise as a file in `.editor/alerts/` plus a red run in GitHub Actions. They carry item ids and rule names, never text.
 
 ### Wrong or malicious changes that look fine
 
@@ -93,7 +93,7 @@ branches are deleted, nothing is pushed and the admin is alerted.
 The MCP read tools return only the departments the signed-in person's groups allow, using the
 `access` map. Your server supplies the user and groups from its own sign-in; the model cannot
 choose them. Note paths are cleaned (no `..`, no absolute paths). The SharePoint publisher
-sets matching folder permissions. Filtering applies to reads; the inbox is write-only through
+sets matching folder permissions, but separation there only holds when `sharepoint.privateSite` is `true`: the publisher keeps inherited permissions, so anyone who can already read the document library can read the folders. Filtering applies to reads; the inbox is write-only through
 `add_to_inbox`.
 
 ## Known limits
@@ -105,10 +105,11 @@ sets matching folder permissions. Filtering applies to reads; the inbox is write
 - The instruction rule is a pattern check. Cleverly worded injection may pass it; the
   structural defenses above (locked tools, validator, guard, approvals) are what contain it.
 - The MCP door scans the text, but the Forms door does not, until the nightly pre-scan.
-  A secret typed into a Form lives in the inbox repo (private) until then.
+  A secret typed into a Form sits in the inbox repo (private) until then. Quarantine deletes the file with a normal commit, so the secret stays in that repo's git history. The alert gives the item id; the admin should rotate the secret and, if needed, purge the inbox repo's history. It never reaches the brain repo.
 - The editor can still propose a wrong fact that looks plausible. Champions approve the
   risky ones; the rest can be undone within 7 days.
-- Access filtering depends on your MCP server passing the right groups. A server that does
-  not will show everyone everything.
+- Access filtering depends on your MCP server passing the right groups. With an access map
+  set, a server that passes no groups shows people only `company/`, and wrong groups show
+  the wrong departments. With an empty map everyone reads everything.
 - Several behaviors have not been checked against the live services; see "Before your first
   live run" in the [README](../README.md).
