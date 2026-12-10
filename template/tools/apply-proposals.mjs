@@ -60,7 +60,7 @@ export function loadInboxItemsChecked(dir) {
 /** Map of inbox item id -> item; duplicate ids are left out (see loadInboxItemsChecked). */
 export const loadInboxItems = (dir) => loadInboxItemsChecked(dir).items;
 
-function bumpUpdated(content, night) {
+export function bumpUpdated(content, night) {
   return content.replace(/^(---\r?\n[\s\S]*?^updated:)[ \t]*\S*[ \t]*$/m, `$1 ${night}`);
 }
 

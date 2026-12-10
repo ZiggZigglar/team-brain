@@ -164,3 +164,28 @@ test('duplicate fact lines are counted', () => {
   const [b, a] = pair(`${F}${'p'.repeat(2000)}\n${L(1)}\n${L(1)}\n`, `${F}${'p'.repeat(2000)}\n${L(1)}\n`);
   assert.ok(checkTrees(b, a).violations.some((v) => v.type === 'vanished-line'));
 });
+
+test('an undo exemption covers exactly one fact line in one note, shrink included', () => {
+  const key = (i) => `2026-12-01|Jane Doe|person|MCP|Fact number ${i}.`;
+  // Removing the exempt line passes even when the note shrinks a lot.
+  let [b, a] = pair(`${F}${L(1)}\n${L(2)}\n`, `${F}${L(1)}\n`);
+  assert.deepEqual(checkTrees(b, a, { exempt: { file: 'departments/ops/dock.md', key: key(2) } }), { ok: true, violations: [] });
+  // Any other vanished line still fails.
+  [b, a] = pair(`${F}${L(1)}\n${L(2)}\n${L(3)}\n`, `${F}${L(1)}\n`);
+  const r = checkTrees(b, a, { exempt: { file: 'departments/ops/dock.md', key: key(2) } });
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.violations.filter((v) => v.type === 'vanished-line').map((v) => v.line), [L(3)]);
+  // Only one occurrence, and only in the named note.
+  [b, a] = pair(`${F}${L(2)}\n${L(2)}\n`, `${F}`);
+  assert.equal(checkTrees(b, a, { exempt: { file: 'departments/ops/dock.md', key: key(2) } }).ok, false);
+  [b, a] = pair(`${F}${L(1)}\n${L(2)}\n`, `${F}${L(1)}\n`);
+  assert.equal(checkTrees(b, a, { exempt: { file: 'departments/ops/other.md', key: key(2) } }).ok, false);
+});
+
+test('an undo exemption with restore lets one struck line turn back into its live line', () => {
+  const key = (i) => `2026-12-01|Jane Doe|person|MCP|Fact number ${i}.`;
+  const struck = strikeLine(L(1), { date: '2026-12-10', by: 'editor', reason: 'a much longer reason so the struck line is far bigger' });
+  const [b, a] = pair(`${F}${struck}\n${L(2)}\n`, `${F}${L(1)}\n`);
+  assert.equal(checkTrees(b, a, { exempt: { file: 'departments/ops/dock.md', key: key(2) } }).ok, false, 'without restore the shorter line is a shrink');
+  assert.deepEqual(checkTrees(b, a, { exempt: { file: 'departments/ops/dock.md', key: key(2), restore: key(1) } }), { ok: true, violations: [] });
+});

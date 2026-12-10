@@ -36,8 +36,12 @@ function factsOf(text) {
 /**
  * Returns { ok, violations } where each violation is
  * { type: 'vanished-line'|'shrunk'|'missing-file', file, ... }.
+ * `exempt` ({ file, key, restore? }) is used only by undo: exactly ONE fact line with fact key
+ * `key` may leave that one note (its bytes do not count as shrink). With `restore` (undoing a
+ * supersede), the one struck line with that key may turn back into its live line without the
+ * shorter line counting as shrink. Nothing else is relaxed.
  */
-export function checkTrees(beforeDir, afterDir, { shrinkPercent } = {}) {
+export function checkTrees(beforeDir, afterDir, { shrinkPercent, exempt } = {}) {
   const violations = [];
   // Thresholds come from the trusted before tree (or the explicit option), never from
   // the tree under test. Any change to them between the trees is itself a violation.
@@ -60,12 +64,24 @@ export function checkTrees(beforeDir, afterDir, { shrinkPercent } = {}) {
     const archKeys = keysOf(afterDir);
     const beforeArchKeys = keysOf(beforeDir);
     const afterCounts = new Map();
-    for (const f of factsOf(after)) afterCounts.set(f.key, (afterCounts.get(f.key) ?? 0) + 1);
+    const afterFacts = factsOf(after);
+    for (const f of afterFacts) afterCounts.set(f.key, (afterCounts.get(f.key) ?? 0) + 1);
 
     let movedBytes = 0;
+    const mine = exempt && exempt.file === rel;
+    let exemptLeft = mine && typeof exempt.key === 'string' ? 1 : 0;
+    let restoreLeft = mine && typeof exempt.restore === 'string' ? 1 : 0;
     for (const f of factsOf(before)) {
       const n = afterCounts.get(f.key) ?? 0;
-      if (n > 0) { afterCounts.set(f.key, n - 1); continue; }
+      if (n > 0) {
+        afterCounts.set(f.key, n - 1);
+        if (restoreLeft && f.struck && f.key === exempt.restore) {
+          const live = afterFacts.find((x) => !x.struck && x.key === f.key);
+          if (live && live.bytes < f.bytes) { movedBytes += f.bytes - live.bytes; restoreLeft = 0; }
+        }
+        continue;
+      }
+      if (exemptLeft && f.key === exempt.key && !f.struck) { exemptLeft = 0; movedBytes += f.bytes; continue; }
       // Archive credit only for a struck line that was not already archived before.
       if (f.struck && archKeys.has(f.key) && !beforeArchKeys.has(f.key) && !rel.includes('/archive/')) { movedBytes += f.bytes; continue; }
       violations.push({ type: 'vanished-line', file: rel, line: f.line });

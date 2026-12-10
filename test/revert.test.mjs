@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { handleApproval } from '../template/tools/approval.mjs';
 import { handleUndo } from '../template/tools/revert.mjs';
 import { readMarkers } from '../template/tools/lib/approvals.mjs';
+import { checkTrees } from '../template/tools/guard.mjs';
 import { setup, addLabel, opts, g, BOT, daysLater, PROPOSALS } from './approval-fixture.mjs';
 import { BILL_NEW, RATE_OLD, RATE_NEW } from './night-fixture.mjs';
 import { get } from './helpers.mjs';
@@ -177,4 +178,68 @@ test('readMarkers: the bot login matches with or without [bot] on either side', 
   assert.equal(readMarkers(c('github-actions'), 'applied', 'github-actions[bot]').length, 1);
   assert.equal(readMarkers(c('my-app'), 'applied', 'my-app[bot]').length, 1);
   assert.equal(readMarkers(c('mallory-x'), 'applied', 'github-actions').length, 0);
+});
+
+// Item 5: undo applies the inverse change to the current note, so later edits do not block it.
+const DAY3 = '- 2026-12-11 (Ana Lee, via Forms): Credit card fees are passed on at 3 percent.';
+function laterAdd(fx, line = DAY3) {
+  const path = join(fx.root, 'departments/finance/billing.md');
+  const text = get(fx.root, 'departments/finance/billing.md').replace(/^updated: .*$/m, 'updated: 2026-12-11');
+  writeFileSync(path, `${text}${line}\n`);
+  g(fx.root, 'commit', '-q', '-am', 'brain: add in departments/finance/billing.md (day 3)');
+  g(fx.root, 'push', '-q', 'origin', 'main');
+}
+
+test('undo of a day 2 add still works after a day 3 add to the same note', () => {
+  const fx = setup();
+  approveWaiting(fx);
+  laterAdd(fx);
+  const r = undo(fx, 2, BOT, { now: daysLater(1), today: '2026-12-11' });
+  assert.equal(r.status, 'undone');
+  const note = fx.showOrigin('departments/finance/billing.md');
+  assert.ok(!note.includes(BILL_NEW), 'the day 2 line is gone');
+  assert.ok(note.includes(DAY3), 'the day 3 line stays');
+  assert.match(g(fx.root, 'log', '-1', '--skip=1', '--format=%s'), /^Undo issue #2: revert [0-9a-f]{12} \(team-brain: undo of issue #2\)$/);
+});
+
+test('undo of a merged supersede restores the original line after later edits', () => {
+  const fx = setup();
+  const path = join(fx.root, 'departments/sales/pricing.md');
+  writeFileSync(path, `${get(fx.root, 'departments/sales/pricing.md').replace(/^updated: .*$/m, 'updated: 2026-12-11')}- 2026-12-11 (Marco Diaz, via MCP): Weekend loads cost 50 dollars extra.\n`);
+  g(fx.root, 'commit', '-q', '-am', 'later add');
+  g(fx.root, 'push', '-q', 'origin', 'main');
+  const r = undo(fx, 1, BOT, { now: daysLater(1), today: '2026-12-11' });
+  assert.equal(r.status, 'undone');
+  const note = fx.showOrigin('departments/sales/pricing.md');
+  assert.ok(note.split('\n').includes(RATE_OLD), 'the original line is live again, unstruck');
+  assert.ok(!note.includes(RATE_NEW));
+  assert.ok(!note.includes('~~'), 'no struck copy is left');
+  assert.ok(note.includes('Weekend loads cost 50 dollars extra.'));
+});
+
+test('an undo whose change would remove another line fails the guard and changes nothing', () => {
+  const fx = setup();
+  approveWaiting(fx);
+  laterAdd(fx);
+  const head = fx.headOf('main');
+  // Simulate a broken inverse: the after tree also loses the day 3 line. The exemption covers
+  // only the line being undone, so the real guard refuses.
+  const tamper = (before, after, o) => {
+    const p = join(after, 'departments/finance/billing.md');
+    writeFileSync(p, readFileSync(p, 'utf8').replace(`${DAY3}\n`, ''));
+    return checkTrees(before, after, o);
+  };
+  const r = undo(fx, 2, BOT, { now: daysLater(1), today: '2026-12-11', guard: tamper });
+  assert.equal(r.status, 'guard-failed');
+  assert.equal(fx.headOf('main'), head);
+  assert.ok(fx.showOrigin('departments/finance/billing.md').includes(DAY3));
+});
+
+test('an issue body naming a line the recorded commit did not add is refused', () => {
+  const fx = setup();
+  approveWaiting(fx);
+  fx.gh.update((s) => { const i = s.issues.find((x) => x.number === 2); i.body = i.body.replace(/^line: .*$/m, `line: ${'- 2026-11-20 (Ana Lee, via Forms): Invoices are due in 30 days.'}`); });
+  const head = fx.headOf('main');
+  assert.equal(undo(fx, 2).status, 'bad-issue');
+  assert.equal(fx.headOf('main'), head);
 });
