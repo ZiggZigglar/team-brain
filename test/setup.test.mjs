@@ -71,6 +71,7 @@ test('first run creates repos, labels, secrets and files; nothing is pushed', ()
   assert.deepEqual([...s.labels['bluebird/brain']].sort(), [...LABELS.map((l) => l.name), 'dept:sales', 'dept:support'].sort());
   assert.deepEqual(s.secrets['bluebird/brain'].sort(), ['ANTHROPIC_API_KEY', 'TEAM_BRAIN_INBOX_TOKEN']);
   assert.equal(s.variables['bluebird/brain'].TEAM_BRAIN_INBOX_REPO, 'bluebird/brain-inbox');
+  assert.equal(s.variables['bluebird/brain'].TEAM_BRAIN_MAIL, 'false', 'Teams mode: the email reply reader stays off');
   // values arrive only through stdin
   assert.equal(s.secretValues['bluebird/brain ANTHROPIC_API_KEY'], SECRET_VALUE);
   assert.ok(!JSON.stringify(s.calls).includes(SECRET_VALUE));
@@ -215,6 +216,17 @@ test('email notices add the MAIL_* secrets instead of the Teams webhook', () => 
     ['ANTHROPIC_API_KEY', 'TEAM_BRAIN_INBOX_TOKEN', 'MAIL_TENANT_ID', 'MAIL_CLIENT_ID', 'MAIL_CLIENT_SECRET']);
   assert.deepEqual(requiredSecrets({ auth: 'anthropic-api-key', notices: { channel: 'teams' }, teamsWebhook: true }),
     ['ANTHROPIC_API_KEY', 'TEAM_BRAIN_INBOX_TOKEN', 'TEAMS_WEBHOOK_URL']);
+});
+
+test('email mode turns the reply reader on (TEAM_BRAIN_MAIL=true); back to Teams turns it off', () => {
+  const w = world();
+  const env = { ANTHROPIC_API_KEY: 'a', TEAM_BRAIN_INBOX_TOKEN: 'b', MAIL_TENANT_ID: 't', MAIL_CLIENT_ID: 'client-1234', MAIL_CLIENT_SECRET: 's' };
+  let r = w.setup({ notices: { channel: 'email', mailbox: 'brain@bluebird.example' } }, [], env);
+  assert.equal(r.status, 0, r.out);
+  assert.equal(w.gh.state().variables['bluebird/brain'].TEAM_BRAIN_MAIL, 'true');
+  r = w.setup({ notices: { channel: 'teams' } }, [], env);
+  assert.equal(r.status, 0, r.out);
+  assert.equal(w.gh.state().variables['bluebird/brain'].TEAM_BRAIN_MAIL, 'false');
 });
 
 test('sharepoint and Teams answers add their secrets', () => {

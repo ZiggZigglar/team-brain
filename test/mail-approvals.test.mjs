@@ -13,7 +13,7 @@ import { notify } from '../template/tools/notify.mjs';
 import { runSweep } from '../template/tools/sweep.mjs';
 import { handleApproval } from '../template/tools/approval.mjs';
 import { handleUndo } from '../template/tools/revert.mjs';
-import { readReplies, firstWord, authFailed, htmlToText, PROCESSED_FOLDER } from '../template/tools/mail-approvals.mjs';
+import { readReplies, firstWord, authFailed, isAutomatic, htmlToText, PROCESSED_FOLDER } from '../template/tools/mail-approvals.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const MAILBOX = 'brain@bluebird.example';
@@ -85,6 +85,11 @@ test('first word: above the quoted text, any case, trailing punctuation dropped;
   assert.equal(firstWord({ contentType: 'html', content: '<div><br></div><hr><b>From:</b> team-brain<br>APPROVE' }), '');
   assert.equal(firstWord({ contentType: 'html', content: '<p>&nbsp;APPROVE&nbsp;</p>' }), 'APPROVE');
   assert.equal(htmlToText('a&amp;b<br>c'), 'a&b\nc');
+  assert.equal(firstWord({ contentType: 'text', content: 'Approve?' }), 'APPROVE?', 'a question is not an answer');
+  // APPROVE only inside Gmail's quote div (no blockquote, no "wrote:" line)
+  assert.equal(firstWord({ contentType: 'html', content: '<div dir="ltr"><br></div><div class="gmail_quote"><div>APPROVE</div></div>' }), '');
+  assert.equal(firstWord({ contentType: 'html', content: '<div dir="ltr">Thanks</div><div class="gmail_quote gmail_quote_container"><div dir="ltr" class="gmail_attr">On Tue, team-brain wrote:<br></div><blockquote>APPROVE</blockquote></div>' }), 'THANKS');
+  assert.equal(firstWord({ contentType: 'html', content: '<p>Reject</p><div id="divRplyFwdMsg"><b>From:</b> team-brain</div>' }), 'REJECT');
 });
 
 test('sender checks: spf, dkim or dmarc fail in Authentication-Results is refused; pass or none is fine', () => {
@@ -94,8 +99,23 @@ test('sender checks: spf, dkim or dmarc fail in Authentication-Results is refuse
   assert.equal(authFailed([{ name: 'authentication-results', value: 'dkim=fail (body hash)' }]), true);
   assert.equal(authFailed(h('spf=pass; dkim=pass; dmarc=pass')), false);
   assert.equal(authFailed(h('spf=softfail; dkim=none; dmarc=bestguesspass')), false);
+  assert.equal(authFailed(h('spf=pass; dkim=pass; dmarc=pass; compauth=fail reason=601')), true);
+  assert.equal(authFailed(h('spf=permfail smtp.mailfrom=x')), true);
+  assert.equal(authFailed(h('spf=pass; compauth=pass reason=100')), false);
   assert.equal(authFailed([]), false);
   assert.equal(authFailed(undefined), false);
+});
+
+test('automatic messages are recognised (out of office, lists, server rules)', () => {
+  const h = (name, value) => [{ name, value }];
+  assert.equal(isAutomatic(h('Auto-Submitted', 'auto-replied')), true);
+  assert.equal(isAutomatic(h('auto-submitted', 'auto-generated')), true);
+  assert.equal(isAutomatic(h('Auto-Submitted', 'no')), false);
+  assert.equal(isAutomatic(h('X-Auto-Response-Suppress', 'All')), true);
+  assert.equal(isAutomatic(h('X-MS-Exchange-Inbox-Rules-Loop', 'ana@bluebird.example')), true);
+  for (const p of ['bulk', 'auto_reply', 'list', 'junk']) assert.equal(isAutomatic(h('Precedence', p)), true, p);
+  assert.equal(isAutomatic(h('Precedence', 'first-class')), false);
+  assert.equal(isAutomatic([]), false);
 });
 
 // ---- acting
@@ -186,7 +206,7 @@ test('a code from another issue is refused; the champion gets a short reply that
   assert.equal(r.reason, 'unknown-code');
   assert.equal(fg.sent.length, 1);
   assert.equal(fg.sent[0].to, ANA);
-  assert.equal(fg.sent[0].subject, '[team-brain] Your reply was not used (issue #2)');
+  assert.equal(fg.sent[0].subject, '[team-brain] About your reply (issue #2)');
   assert.ok(!fg.sent[0].content.includes(codes[FYI]) && !fg.sent[0].content.includes('Reply APPROVE or REJECT'), 'never quotes the message');
 });
 
@@ -200,7 +220,7 @@ test('a reused code is refused', async () => {
   assert.deepEqual(r.handled.map((h) => h.reason), ['used']);
   assert.equal(fx.headOf('main'), head);
   assert.equal(readMarkers(fx.gh.issue(PENDING).comments, 'email-used').length, 1);
-  assert.match(fg.sent.at(-1).content, /already used/);
+  assert.equal(fg.sent.at(-1).content.split('\n')[0], 'This code was already used. Check the change in GitHub to see where it stands.');
 });
 
 test('dmarc=fail is refused with no reply, even from the champion address', async () => {
@@ -245,10 +265,74 @@ test('a dead code (its email failed) is refused and the champion is told a new e
   assert.match(fg.sent[0].content, /new email with a fresh code will come/);
 });
 
-test('no code in the subject: refused; a stranger gets no reply', async () => {
-  const { fg, r } = await refused({ subject: 'Hello', from: 'someone@else.example' });
+test('no code in the subject: refused with no reply, even to a champion', async () => {
+  const { fg, r } = await refused({ subject: 'Hello' });
   assert.equal(r.reason, 'no-code');
   assert.equal(fg.sent.length, 0);
+});
+
+test('an auto-reply (Auto-Submitted: auto-replied) from the champion gets no reply: no mail loop', async () => {
+  const { fg, r } = await refused({
+    subject: undefined,
+    body: { contentType: 'text', content: 'I am out of the office until Monday.' },
+    headers: [{ name: 'Auth-Ignored', value: 'x' }, { name: 'Auto-Submitted', value: 'auto-replied' }],
+  });
+  assert.equal(r.reason, 'bad-answer-approve');
+  assert.equal(fg.sent.length, 0);
+});
+
+test('no Sender field and a From that is not a champion: refused, no reply', async () => {
+  const { fx, fg, r, before } = await refused({}, (t) => {
+    const orig = t.reply;
+    t.reply = (o) => { const m = orig({ ...o, from: 'mallory@evil.example' }); delete t.fg.inbox.at(-1).sender; return m; };
+  });
+  assert.equal(r.reason, 'wrong-sender');
+  assert.equal(fg.sent.length, 0);
+  assert.equal(commentCount(fx, PENDING), before);
+});
+
+test('UNDO after the undo window ended: the change is kept and the champion is told', async () => {
+  const { fx, fg, reply, read } = await emailed();
+  reply({ issue: FYI, word: 'Undo' });
+  fx.gh.setNow(daysLater(8).toISOString());
+  const r = await read({ now: daysLater(8), today: daysLater(8).toISOString().slice(0, 10) });
+  assert.deepEqual(r.handled.map((h) => [h.status, h.result, h.reason]), [['acted', 'window-closed', 'window-closed']]);
+  assert.equal(readMarkers(fx.gh.issue(FYI).comments, 'reverted').length, 0);
+  assert.equal(fg.sent.length, 1);
+  assert.equal(fg.sent[0].to, MARCO);
+  assert.match(fg.sent[0].content, /undo window for that change has ended/);
+});
+
+test('a GitHub read error leaves the message unread for the next run, with no reply', async () => {
+  const { fx, fg, reply, read } = await emailed();
+  reply();
+  fx.gh.update((s) => { s.failCommands = ['issue view']; });
+  const r = await read();
+  assert.deepEqual(r.handled.map((h) => h.status), ['retry']);
+  assert.equal(fg.inbox.length, 1);
+  assert.equal(fg.inbox[0].isRead, false);
+  assert.equal(fg.sent.length, 0);
+  fx.gh.update((s) => { s.failCommands = []; });
+  const again = await read();
+  assert.deepEqual(again.handled.map((h) => h.result), ['applied']);
+});
+
+test('a message that cannot be marked read gets no reply, so it is never answered twice', async () => {
+  const { fg, reply, read } = await emailed();
+  reply({ word: 'Maybe' });
+  const orig = fg.fetch;
+  let failRead = true;
+  const fetch = async (u, i) => (failRead && i?.method === 'PATCH' ? new Response('{}', { status: 400 }) : orig(u, i));
+  const logs = [];
+  await read({ fetch, log: (l) => logs.push(l) });
+  await read({ fetch, log: () => {} });
+  assert.equal(fg.sent.length, 0, 'no reply while it cannot be marked read');
+  assert.ok(logs.includes('::warning::A message could not be marked read: Marking a message read failed: HTTP 400'));
+  failRead = false;
+  await read({ fetch });
+  await read({ fetch });
+  assert.equal(fg.sent.length, 1, 'one reply, once it is marked read');
+  assert.equal(fg.inbox.length, 0);
 });
 
 // ---- the trust path cannot be reached any other way
@@ -339,10 +423,21 @@ test('mail-approvals.yml: every 15 minutes plus manual, own group, secrets only 
   assert.match(text, /^on:\n {2}schedule:\n {4}- cron: '\*\/15 \* \* \* \*'\n {2}workflow_dispatch:/m);
   assert.match(text, /group: team-brain-mail-approvals\n {2}cancel-in-progress: false/);
   assert.match(text, /node tools\/mail-approvals\.mjs --push/);
+  assert.match(text, /^ {2}replies:\n {4}if: vars\.TEAM_BRAIN_MAIL == 'true'\n/m, 'skipped (no billed minutes) unless setup turned email mode on');
+  assert.match(text, /approval\.yml/, 'names the race with the per-issue approval workflow');
   const steps = text.split(/^ {6}- name: /m).slice(1);
   const withMail = steps.filter((s) => /secrets\.MAIL_/.test(s));
   assert.equal(withMail.length, 1);
   assert.match(withMail[0], /^Read replies/);
   assert.ok(!/^ {4}env:/m.test(text) && !/^env:/m.test(text));
   assert.ok(!text.includes(String.fromCharCode(0x2014)), 'no em dash');
+});
+
+test('docs say what the 15-minute reader costs in Actions minutes', () => {
+  for (const f of ['docs/EMAIL.md', 'README.md']) {
+    const text = readFileSync(join(ROOT, f), 'utf8');
+    assert.match(text, /2,900[\s\S]{0,40}minutes a\s+month/, f);
+    assert.match(text, /verify/, f);
+  }
+  assert.match(readFileSync(join(ROOT, 'docs/EMAIL.md'), 'utf8'), /TEAM_BRAIN_MAIL/);
 });

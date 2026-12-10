@@ -7,8 +7,9 @@
 // This tool reads the unread messages in the shared mailbox's Inbox, oldest first, at most 50 a
 // run, and for each one checks, in this order:
 //
-//   1. the receiving server's Authentication-Results header does not say spf=fail, dkim=fail or
-//      dmarc=fail (a forged sender is refused, with no reply);
+//   1. the receiving server's Authentication-Results header does not say spf=fail,
+//      spf=permfail, dkim=fail, dmarc=fail or compauth=fail (a forged sender is refused, with
+//      no reply);
 //   2. the subject carries `[team-brain #<n> <code>]`;
 //   3. issue #n has a live bot-written email block (email-request, email-nudge or email-fyi)
 //      whose sha256 is the SHA-256 of that code (a code marked email-failed is dead: refused,
@@ -19,7 +20,8 @@
 //   5. the first word of the reply body (above any quoted text) is APPROVE or REJECT for a
 //      request or reminder code, UNDO for an FYI code (any letter case);
 //   6. the issue is still waiting (open and pending-approval; for UNDO: an FYI or undo-window
-//      issue that was not undone yet).
+//      issue that was not undone yet), checked again on a fresh read of the issue just before
+//      acting.
 //
 // Then it writes an email-used block (the code is single use), and calls the same in-process
 // handlers as the label workflow (approval.mjs handleApproval, revert.mjs handleUndo) with an
@@ -28,9 +30,15 @@
 // label re-processing never sees it.
 //
 // Every message, acted on or not, is then marked read and moved to the mail folder
-// "team-brain processed" (created when missing). A refusal gets a short reply only when From and
-// Sender are both a configured champion and the sender checks did not fail (no replies to
-// strangers or forged senders). Replies never quote the message.
+// "team-brain processed" (created when missing). The one exception: when GitHub could not be
+// read, nothing is decided and the message stays unread for the next run.
+//
+// A refusal gets a short reply only when From and Sender are both a configured champion, the
+// sender checks did not fail, the subject carried a code, and the message is not automatic
+// (Auto-Submitted other than "no", X-Auto-Response-Suppress, Precedence bulk, auto_reply, list
+// or junk, X-MS-Exchange-Inbox-Rules-Loop). No replies to strangers, forged senders or
+// auto-replies, so no backscatter and no mail loops. A reply is sent only after the message
+// was marked read, so one message never gets two replies. Replies never quote the message.
 //
 // Usage: node mail-approvals.mjs [--push] [--remote origin] [--today D] [--now ISO]
 import { fileURLToPath } from 'node:url';
@@ -50,11 +58,29 @@ const MAX_MESSAGES = 50;
 
 const addr = (x) => (typeof x?.emailAddress?.address === 'string' ? x.emailAddress.address.trim().toLowerCase() : '');
 
-/** True when an Authentication-Results header says spf, dkim or dmarc failed. */
+const headerValues = (headers, name) => (Array.isArray(headers) ? headers : [])
+  .filter((h) => typeof h?.name === 'string' && h.name.toLowerCase() === name)
+  .map((h) => String(h.value ?? '').trim());
+
+/**
+ * True when an Authentication-Results header says the sender checks failed: spf=fail,
+ * spf=permfail, dkim=fail, dmarc=fail or compauth=fail (Microsoft's composite check).
+ */
 export function authFailed(headers) {
-  if (!Array.isArray(headers)) return false;
-  return headers.some((h) => typeof h?.name === 'string' && h.name.toLowerCase() === 'authentication-results'
-    && /\b(spf|dkim|dmarc)\s*=\s*fail\b/i.test(String(h.value ?? '')));
+  return headerValues(headers, 'authentication-results')
+    .some((v) => /\b(?:(?:spf|dkim|dmarc|compauth)\s*=\s*fail|spf\s*=\s*permfail)\b/i.test(v));
+}
+
+/**
+ * True when the headers mark the message as sent automatically (an out-of-office or other
+ * auto-reply, a mailing list, a server rule): it never gets a reply, so two mailboxes cannot
+ * answer each other in a loop.
+ */
+export function isAutomatic(headers) {
+  if (headerValues(headers, 'auto-submitted').some((v) => v.toLowerCase() !== 'no')) return true;
+  if (headerValues(headers, 'x-auto-response-suppress').length) return true;
+  if (headerValues(headers, 'x-ms-exchange-inbox-rules-loop').length) return true;
+  return headerValues(headers, 'precedence').some((v) => /^(bulk|auto_reply|list|junk)$/i.test(v));
 }
 
 const ENTITIES = { nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", apos: "'" };
@@ -63,7 +89,9 @@ const ENTITIES = { nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'",
 export function htmlToText(html) {
   return String(html ?? '')
     .replace(/<(style|script|head)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
-    .replace(/<blockquote\b[\s\S]*$/i, '\n>') // everything from the first quote block is quoted text
+    // Everything from the first quote block is quoted text: a blockquote, Gmail's gmail_quote
+    // div, Outlook's reply header div, Thunderbird's cite prefix.
+    .replace(/<(?:blockquote\b|div\b[^>]*(?:class="[^"]*\b(?:gmail_quote|moz-cite-prefix)\b[^"]*"|id="(?:divRplyFwdMsg|appendonsend)"))[\s\S]*$/i, '\n>')
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(p|div|li|tr|h[1-6])\s*>/gi, '\n')
     .replace(/<hr\b[^>]*>/gi, '\n________________________________\n')
@@ -88,7 +116,8 @@ export function firstWord(body) {
     own.push(line);
   }
   const word = own.join('\n').trim().split(/\s+/)[0] ?? '';
-  return word.replace(/[.,;:!?)\]"'*_]+$/, '').replace(/^[("'*_[]+/, '').toUpperCase();
+  // A trailing "?" stays, so "Approve?" is a question, not an answer.
+  return word.replace(/[.,;:!)\]"'*_]+$/, '').replace(/^[("'*_[]+/, '').toUpperCase();
 }
 
 const ANSWERS = { request: ['APPROVE', 'REJECT'], nudge: ['APPROVE', 'REJECT'], fyi: ['UNDO'] };
@@ -103,10 +132,9 @@ function championOf(settings, address) {
 }
 
 const REPLY = {
-  'no-code': 'Your email to team-brain had no team-brain code in its subject, so it was not used. To answer, reply to the team-brain email itself and keep its subject line as it is.',
   'unknown-code': 'The code in your reply does not belong to that change, so nothing was changed. Reply to the team-brain email itself and keep its subject line as it is.',
   expired: 'The code in your reply has expired (that email could not be delivered properly), so nothing was changed. A new email with a fresh code will come.',
-  used: 'That code was already used, so nothing more was changed. Each team-brain email can be answered once.',
+  used: 'This code was already used. Check the change in GitHub to see where it stands.',
   'wrong-sender': 'Your reply came from a different address than the one the team-brain email went to, so nothing was changed. Reply from the address that got the email.',
   'not-champion': 'Your reply was not used because the address it came from is not the champion of that change\'s department in the team-brain settings. Nothing was changed.',
   'bad-answer-approve': 'Your reply was not used because its first word was not APPROVE or REJECT. Nothing was changed. Reply again with APPROVE or REJECT as the very first word, above anything else.',
@@ -117,25 +145,38 @@ const REPLY = {
   error: 'Your answer was received, but something went wrong while handling it. An admin can see the details in the workflow log. If the change is still waiting, you will get a new reminder with a fresh code.',
 };
 
+/** A GitHub error that may pass (not "no such issue"): the message is left for the next run. */
+export class RetryLater extends Error {}
+const NOT_FOUND = /could not resolve to an issue|no such issue|not found/i;
+
 /**
  * Check one message and act on it. Returns { status, issue?, answer?, result?, replyTo?, reason? }:
  * status 'acted' (the handler ran; result is its status) or 'refused' (reason says why).
- * `replyTo` is set only when a reply may be sent (a known champion, sender checks passed).
+ * `replyTo` is set only when a reply may be sent: From and Sender are the same configured
+ * champion, the sender checks passed, the message is not automatic, and it carried a code.
+ * Throws RetryLater when GitHub could not be read (the caller leaves the message unread).
  */
 export function decide(root, msg, { settings, env, push, remote, now, today, guard }) {
   const from = addr(msg.from);
   const sender = addr(msg.sender) || from; // Graph fills sender; without it From is the sender
-  const known = from && from === sender ? championOf(settings, from) : null;
+  const known = from && from === sender && !isAutomatic(msg.internetMessageHeaders) ? championOf(settings, from) : null;
   const refuse = (reason, extra = {}) => ({ status: 'refused', reason, ...extra, ...(known ? { replyTo: from } : {}) });
 
-  // No reply at all for these two: no sender, or a sender the receiving server says is forged.
+  // No reply at all for these three: no sender, a sender the receiving server says is forged,
+  // or no code (any email to the mailbox would otherwise get an answer).
   if (!from) return { status: 'refused', reason: 'no-sender' };
   if (authFailed(msg.internetMessageHeaders)) return { status: 'refused', reason: 'auth-failed' };
   const tag = parseSubject(msg.subject);
-  if (!tag) return refuse('no-code');
+  if (!tag) return { status: 'refused', reason: 'no-code' };
 
-  let issue;
-  try { issue = viewIssue(root, env, tag.issue); } catch { return refuse('unknown-code'); }
+  const view = () => {
+    try { return viewIssue(root, env, tag.issue); } catch (e) {
+      if (NOT_FOUND.test(String(e?.message ?? ''))) return null;
+      throw new RetryLater('GitHub could not be read');
+    }
+  };
+  let issue = view();
+  if (!issue) return refuse('unknown-code');
   const bot = settings.approvals.botLogin;
   const sha = hashCode(tag.code);
   const sent = sentCodes(issue.comments, bot).find((c) => c.sha256 === sha);
@@ -155,10 +196,14 @@ export function decide(root, msg, { settings, env, push, remote, now, today, gua
   if (!ANSWERS[sent.kind].includes(answer)) return refuse(sent.kind === 'fyi' ? 'bad-answer-undo' : 'bad-answer-approve', { issue: tag.issue });
 
   const undo = answer === 'UNDO';
-  const waiting = undo
-    ? (issue.labels.includes('fyi') || issue.labels.includes(WINDOW_LABEL)) && !readMarkers(issue.comments, 'reverted', bot).length
-    : issue.open && issue.labels.includes('pending-approval');
-  if (!waiting) return refuse('not-waiting', { issue: tag.issue });
+  const waiting = (i) => (undo
+    ? (i.labels.includes('fyi') || i.labels.includes(WINDOW_LABEL)) && !readMarkers(i.comments, 'reverted', bot).length
+    : i.open && i.labels.includes('pending-approval'));
+  if (!waiting(issue)) return refuse('not-waiting', { issue: tag.issue });
+  // Read the issue again right before acting: a label workflow run (or another reader run) may
+  // have decided it in the meantime. The handlers check again under their own rules.
+  issue = view();
+  if (!issue || !waiting(issue) || readMarkers(issue.comments, USED_MARKER, bot).some((m) => m.fields.sha256 === sha)) return refuse('not-waiting', { issue: tag.issue });
 
   // Single use: the code is spent before acting, so a crash part way can never let it act twice.
   comment(root, env, tag.issue, `${marker(USED_MARKER, { sha256: sha, answer: answer.toLowerCase(), at: isoNoMs(now) })}\nThe department champion answered ${answer} by email.`);
@@ -170,7 +215,7 @@ export function decide(root, msg, { settings, env, push, remote, now, today, gua
   const ok = ['applied', 'rejected', 'skipped', 'undone', 'already-undone'].includes(result);
   return {
     status: 'acted', issue: tag.issue, answer, result,
-    ...(ok ? {} : { reason: result === 'window-closed' ? 'window-closed' : 'not-done', replyTo: from }),
+    ...(ok ? {} : { reason: result === 'window-closed' ? 'window-closed' : 'not-done', ...(known ? { replyTo: from } : {}) }),
   };
 }
 
@@ -219,14 +264,13 @@ export function createMailbox({ mailbox, creds, fetch = globalThis.fetch, sleep 
     return (folderId = made.json.id);
   }
 
-  /** Mark read, then move to the processed folder (the move gives the message a new id). */
-  async function file(id) {
-    const msg = `${base}/messages/${encodeURIComponent(id)}`;
-    await call('Marking a message read', 'PATCH', msg, { isRead: true });
-    await call('Moving a message', 'POST', `${msg}/move`, { destinationId: await processedFolder() });
-  }
+  const msgUrl = (id) => `${base}/messages/${encodeURIComponent(id)}`;
+  /** Mark a message read (it then never comes back in unread()). */
+  const markRead = (id) => call('Marking a message read', 'PATCH', msgUrl(id), { isRead: true });
+  /** Move a message to the processed folder (the move gives it a new id). */
+  const move = async (id) => call('Moving a message', 'POST', `${msgUrl(id)}/move`, { destinationId: await processedFolder() });
 
-  return { unread, processedFolder, file };
+  return { unread, processedFolder, markRead, move };
 }
 
 // ---- the run
@@ -251,18 +295,30 @@ export async function readReplies(root, { push = false, remote = 'origin', env =
     try {
       r = decide(root, msg, { settings, env, push, remote, now, today, guard });
     } catch (e) {
+      if (e instanceof RetryLater) {
+        // Nothing was decided or spent: leave the message unread for the next run.
+        log('::warning::GitHub could not be read for a reply; it stays unread and is tried again next run.');
+        handled.push({ id: msg.id, status: 'retry' });
+        continue;
+      }
       const from = addr(msg.from);
-      const known = from && from === (addr(msg.sender) || from) && !authFailed(msg.internetMessageHeaders) ? championOf(settings, from) : null;
+      const known = from && from === (addr(msg.sender) || from) && !authFailed(msg.internetMessageHeaders) && !isAutomatic(msg.internetMessageHeaders) ? championOf(settings, from) : null;
       r = { status: 'error', reason: 'error', ...(known ? { replyTo: from } : {}) };
       log(`::warning::A reply could not be handled: ${safeMessage(e)}`);
     }
-    if (r.replyTo) {
+    // Mark read first, and reply only once that worked: a message that cannot be marked read
+    // comes back next run, and must not get a second reply then (or one every 15 minutes).
+    let markedRead = false;
+    try { await box.markRead(msg.id); markedRead = true; } catch (e) { log(`::warning::A message could not be marked read: ${safeMessage(e)}`); }
+    if (markedRead) {
+      try { await box.move(msg.id); } catch (e) { log(`::warning::A message could not be moved to "${PROCESSED_FOLDER}": ${safeMessage(e)}`); }
+    }
+    if (r.replyTo && markedRead) {
       const n = r.issue ? ` (issue #${r.issue})` : '';
       try {
-        await mailer.sendMail({ to: r.replyTo, subject: `[team-brain] Your reply was not used${n}`, text: `${REPLY[r.reason] ?? REPLY.error}\n\nThis is an automatic message from team-brain.` });
+        await mailer.sendMail({ to: r.replyTo, subject: `[team-brain] About your reply${n}`, text: `${REPLY[r.reason] ?? REPLY.error}\n\nThis is an automatic message from team-brain.` });
       } catch (e) { log(`::warning::A reply to the champion could not be sent: ${safeMessage(e)}`); }
     }
-    try { await box.file(msg.id); } catch (e) { log(`::warning::A message could not be moved to "${PROCESSED_FOLDER}": ${safeMessage(e)}`); }
     const { replyTo, ...entry } = r;
     handled.push({ id: msg.id, ...entry });
     log(`${r.status}${r.issue ? ` #${r.issue}` : ''}${r.answer ? ` ${r.answer}` : ''}${r.result ? ` -> ${r.result}` : ''}${r.reason ? ` (${r.reason})` : ''}`);

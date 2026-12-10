@@ -126,6 +126,12 @@ The default model is `claude-sonnet-5-5` at $2 per million input tokens, $10 per
 
 Nights without work: the nightly gate only checks the clock (2 or 3 AM company time) and whether tonight already ran. It does not look at the inbox, so Claude is started every scheduled night even when the inbox is empty. An empty night is cheap because there is little to read, but it is not free.
 
+GitHub Actions minutes: the workflows run on GitHub's machines, and private repos get a monthly
+allowance of minutes (GitHub Free 2,000, Team 3,000; verify the current numbers for your plan).
+In email mode the reply reader runs every 15 minutes, which alone uses about 2,900 minutes a
+month, so email mode can go past the allowance and extra minutes are billed. Teams mode does not
+run it. See [docs/EMAIL.md](docs/EMAIL.md).
+
 If you sign in with a Claude subscription (`claude-oauth-token`), the run uses your Claude Pro or Max plan's usage allowance instead of per-token billing, so there is no extra charge. It shares the plan's limits with the person whose plan it is, and plan prices change (see [claude.com/pricing](https://claude.com/pricing)). Bedrock, Vertex and Foundry bill at their own rates.
 
 ## Safety model

@@ -199,6 +199,9 @@ async function main() {
 
   say('Variable and secrets');
   ensureVariable(ctx, mainRepo, 'TEAM_BRAIN_INBOX_REPO', inboxRepo, mainExists);
+  // Turns the 15-minute email reply reader on or off (mail-approvals.yml checks it), so Teams
+  // mode spends no Actions minutes on it.
+  ensureVariable(ctx, mainRepo, 'TEAM_BRAIN_MAIL', answers.notices?.channel === 'email' ? 'true' : 'false', mainExists);
   const skipped = await ensureSecrets(ctx, mainRepo, requiredSecrets(answers), { ask: prompter ? (n) => prompter.secret(n) : null, repoExists: mainExists });
 
   say('Commits');

@@ -1,8 +1,20 @@
 # team-brain email replies. In email mode (config notices.channel "email") champions answer by
 # replying to the team-brain emails: APPROVE or REJECT for an approval request or reminder, UNDO
 # for an FYI notice. This workflow reads the shared mailbox every 15 minutes and acts on the
-# replies that pass every check (see tools/mail-approvals.mjs and docs/EMAIL.md). In Teams mode
-# it does nothing and finishes green.
+# replies that pass every check (see tools/mail-approvals.mjs and docs/EMAIL.md).
+#
+# Cost: a run every 15 minutes is 96 runs a day, about 2,900 GitHub Actions minutes a month on a
+# private repo (each run bills at least one minute). So the job runs only when the repo variable
+# TEAM_BRAIN_MAIL is "true"; setup sets it to true in email mode and false otherwise. In Teams
+# mode the scheduled runs are skipped and bill nothing. (The tool itself also does nothing
+# outside email mode.)
+#
+# Race with the Approvals workflow (approval.yml, one queue per issue): this workflow has its own
+# queue, so an approved/rejected/undo label on the same issue could be handled at the same
+# moment. The reader reads the issue again just before acting, the handlers check the issue
+# state themselves, and pushes are retried from the new tip (tools/lib/publish.mjs), so the
+# second one finds the issue already decided and changes nothing. In email mode no service
+# account adds labels, so this is rare (an admin adding a label by hand).
 #
 # Only the "Read replies" step gets the MAIL_* secrets. The GitHub token is handed to git as an
 # Authorization header through GIT_CONFIG_* (never written to .git/config or a URL). Changes it
@@ -28,6 +40,7 @@ concurrency:
 
 jobs:
   replies:
+    if: vars.TEAM_BRAIN_MAIL == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

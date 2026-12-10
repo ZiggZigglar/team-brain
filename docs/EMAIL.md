@@ -29,7 +29,8 @@ code itself. A reply counts only when all of these hold:
 - its subject still carries the code (so keep the subject as it is when replying), and the code
   belongs to that issue and was not used before (each code works once);
 - the receiving mail server did not mark it as failing its sender checks (an
-  `Authentication-Results` header with spf=fail, dkim=fail or dmarc=fail);
+  `Authentication-Results` header with spf=fail, spf=permfail, dkim=fail, dmarc=fail or
+  compauth=fail);
 - the first word of the reply, above the quoted email, is APPROVE or REJECT (for a request or a
   reminder) or UNDO (for an FYI notice). Letter case does not matter;
 - the change is still waiting (or, for UNDO, still inside the undo window).
@@ -37,8 +38,9 @@ code itself. A reply counts only when all of these hold:
 ## How replies are read
 
 The "Email replies" workflow (`.github/workflows/mail-approvals.yml`) reads the shared mailbox
-every 15 minutes (and when you run it by hand from the Actions tab). In Teams mode it does
-nothing. Each run:
+every 15 minutes (and when you run it by hand from the Actions tab). It runs only when the repo
+variable `TEAM_BRAIN_MAIL` is `true`; setup sets it to `true` in email mode and `false` in Teams
+mode. Each run:
 
 1. Takes the unread messages in the Inbox, oldest first, at most 50.
 2. Checks each one as above. A reply that passes is recorded on the issue (the code is marked
@@ -46,13 +48,30 @@ nothing. Each run:
    the champion with "(email)", for example `#12 approved by Ana Lee (email)`.
 3. Marks every message read and moves it to a mail folder called **team-brain processed**
    (created the first time), whether it was used or not. Nothing is deleted, so an admin can
-   look at any message later.
+   look at any message later. The one exception: if GitHub could not be reached, the message
+   stays unread and the next run tries again.
 
 When a reply is not used, the champion gets a short email saying why (for example "the first
 word was not APPROVE or REJECT" or "this code has expired, a new email will come"). That email
-never quotes the reply. Messages from anyone who is not a configured champion, and messages
-that failed the sender checks, get no answer at all, so the mailbox never sends mail to
-strangers or to forged addresses.
+never quotes the reply. These get no answer at all: messages from anyone who is not a
+configured champion, messages that failed the sender checks, messages with no team-brain code in
+the subject, and automatic messages (out-of-office replies, mailing lists, server rules: an
+`Auto-Submitted` header other than "no", `X-Auto-Response-Suppress`, `Precedence` bulk,
+auto_reply, list or junk, or `X-MS-Exchange-Inbox-Rules-Loop`). So the mailbox never sends mail
+to strangers or forged addresses, and never gets into a reply loop with an out-of-office
+message. A message gets at most one answer.
+
+### What it costs in GitHub Actions minutes
+
+A run every 15 minutes is 96 runs a day. Each run bills at least one minute, so on a private
+repo the reader uses about **2,900 GitHub Actions minutes a month**, even when nobody replies.
+For comparison, GitHub Free includes 2,000 minutes a month for private repos and GitHub Team
+3,000 (verify the current numbers on GitHub's billing page, and what your plan includes). With
+the nightly editor and the other workflows on top, email mode can go past the included minutes,
+and extra minutes are billed. Teams mode does not run the reader at all, so it costs nothing
+there. If the cost matters, you can make the schedule slower in
+`.github/workflows/mail-approvals.yml` (for example every 30 minutes, about half the minutes);
+setup puts the file back when you rerun it, so note the change.
 
 If a code's email could not be delivered properly, the code is marked dead on the issue, and a
 reply carrying it is refused; the next reminder brings a fresh code.
