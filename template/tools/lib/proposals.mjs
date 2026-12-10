@@ -143,16 +143,24 @@ function checkEntry(raw, ctx) {
   return { errors, p: { ...p, parsedLine: line, parsedTarget: target } };
 }
 
+/** Error code for a proposals file that is unusable as a whole. */
+export const BAD_PROPOSALS_FILE = 'BAD_PROPOSALS_FILE';
+function fileError(message) {
+  const e = new Error(message);
+  e.code = BAD_PROPOSALS_FILE;
+  return e;
+}
+
 /**
  * Validate a proposals document.
  * @param {any} doc parsed JSON
  * @param {{ night?: string, repoRoot?: string, settings?: object, items?: Record<string, object> }} options
  */
 export function validateProposals(doc, { night, repoRoot, settings = {}, items } = {}) {
-  if (!isObj(doc)) throw new Error('proposals file must be a JSON object');
-  if (!isIsoDate(doc.night)) throw new Error('proposals night must be a date like 2026-12-10');
-  if (night && doc.night !== night) throw new Error(`proposals night ${doc.night} is not tonight (${night})`);
-  if (!Array.isArray(doc.proposals)) throw new Error('proposals must be a list');
+  if (!isObj(doc)) throw fileError('proposals file must be a JSON object');
+  if (!isIsoDate(doc.night)) throw fileError('proposals night must be a date like 2026-12-10');
+  if (night && doc.night !== night) throw fileError(`proposals night ${doc.night} is not tonight (${night})`);
+  if (!Array.isArray(doc.proposals)) throw fileError('proposals must be a list');
 
   const ctx = {
     repoRoot, items, timezone: settings.timezone,

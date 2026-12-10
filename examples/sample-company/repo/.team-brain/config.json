@@ -1,0 +1,12 @@
+{
+  "company": "Bluebird Freight Co.",
+  "timezone": "America/Chicago",
+  "admin": { "name": "Jane Doe", "email": "jane.doe@bluebird.example" },
+  "auth": "anthropic-api-key",
+  "departments": [
+    { "name": "sales", "title": "Sales", "champion": { "name": "Marco Diaz", "email": "marco.diaz@bluebird.example" }, "addedOn": "2026-10-01" },
+    { "name": "support", "title": "Support", "champion": { "name": "Priya Shah", "email": "priya.shah@bluebird.example" }, "addedOn": "2026-09-01" },
+    { "name": "finance", "title": "Finance", "champion": { "name": "Ana Lee", "email": "ana.lee@bluebird.example" }, "addedOn": "2026-11-25" }
+  ],
+  "editor": { "model": "claude-sonnet-5-5", "maxTurns": 30 }
+}

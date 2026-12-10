@@ -29,6 +29,8 @@ const OPTIONAL = new Set(['branch', 'target', 'line']);
 const OPEN = '<!-- team-brain';
 
 const one = (v) => (v === undefined || v === null ? '' : String(v));
+// In the visible summary, `@name` would notify a GitHub user; show it as an entity instead.
+const shown = (v) => one(v).replaceAll('@', '&#64;');
 
 function checkValue(k, v) {
   if (v.includes('-->') || v.includes('<!--')) throw new Error(`${k} may not contain an HTML comment marker`);
@@ -66,10 +68,10 @@ export function formatIssueBody(f) {
     question: 'The nightly editor has a question for the department champion. Nothing changes until someone answers.',
   }[f.type] ?? 'The nightly editor proposes a change.';
   out.push(intro, '', `**Note:** \`${f.note}\``, '');
-  if (f.target) out.push(`**Old line:**`, '', `> ${f.target}`, '');
-  if (f.line) out.push(`**New line:**`, '', `> ${f.line}`, '');
+  if (f.target) out.push('**Old line:**', '', `> ${shown(f.target)}`, '');
+  if (f.line) out.push('**New line:**', '', `> ${shown(f.line)}`, '');
   if (f.type === 'stale') out.push(`**Stale:** this line will get the \` [stale]\` marker until someone reconfirms it.`, '');
-  out.push(`**Why:** ${one(f.reason)}`, '');
+  out.push(`**Why:** ${shown(f.reason)}`, '');
   const flags = [];
   if (f.conflict) flags.push('**Conflict:** this disagrees with something already in the notes. Please check which is right.');
   if (f.unsure) flags.push('**Unsure:** the editor was not confident about this one.');

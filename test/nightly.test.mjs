@@ -168,3 +168,14 @@ test('post: items behind an invalid proposal are kept for another try', () => {
   assert.ok(!rec.processed.includes('inbox/finance/20261209T150000Z-ana1.md'));
   assert.deepEqual(rec.retained, ['inbox/finance/20261209T150000Z-ana1.md']);
 });
+
+test('post: a broken proposals file is recorded as invalid-file, clean items stay', () => {
+  const fx = fixture();
+  stepPrescan(fx.opts);
+  put(fx.root, '.editor/proposals.json', '{ not json');
+  const rec = stepPost(fx.opts);
+  assert.equal(rec.status, 'invalid-file');
+  assert.deepEqual(rec.processed, ['inbox/finance/20261209T160000Z-card1.md']);
+  writeProposals(fx, { ...PROPOSALS, night: '2026-12-01' });
+  assert.equal(stepPost(fx.opts).status, 'invalid-file');
+});

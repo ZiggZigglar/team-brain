@@ -23,7 +23,7 @@ import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { prescan } from './prescan.mjs';
 import { applyProposals, loadInboxItems } from './apply-proposals.mjs';
-import { validateProposals } from './lib/proposals.mjs';
+import { validateProposals, BAD_PROPOSALS_FILE } from './lib/proposals.mjs';
 import { markStaleRepo } from './stale.mjs';
 import { archiveStruck } from './archive.mjs';
 import { rebuildIndexes } from './indexer.mjs';
@@ -104,7 +104,7 @@ export function stepApply(o) {
         env: o.env, push: o.push, remote: o.remote, guard: o.guard,
       });
     } catch (e) {
-      if (!/proposals/.test(e.message)) throw e;
+      if (!(e instanceof SyntaxError) && e.code !== BAD_PROPOSALS_FILE) throw e;
       res = { status: 'invalid-file', alerts: [{ kind: 'invalid-file', id: 'night', rules: ['proposals-file'] }] };
     }
     if (res.status === 'applied') {

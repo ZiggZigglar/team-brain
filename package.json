@@ -9,6 +9,7 @@
   },
   "scripts": {
     "test": "node --test \"test/**/*.test.mjs\"",
-    "sync-scanner": "node scripts/sync-scanner.mjs"
+    "sync-scanner": "node scripts/sync-scanner.mjs",
+    "demo": "node scripts/demo.mjs"
   }
 }

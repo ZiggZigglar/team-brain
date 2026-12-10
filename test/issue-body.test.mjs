@@ -54,3 +54,9 @@ test('titles name the department, type and note only', () => {
   assert.equal(issueTitle({ department: 'sales', type: 'question', note: 'departments/sales/pricing.md' }), '[sales] Question about pricing.md');
   assert.equal(issueTitle({ department: 'company', type: 'stale', note: 'company/holidays.md' }), '[company] Mark a fact stale in holidays.md');
 });
+
+test('@ in model text cannot mention anyone in the summary; the machine block keeps it raw', () => {
+  const body = formatIssueBody({ ...fields, reason: 'Ask @marco about it.' });
+  assert.ok(!body.split('-->')[1].includes('@marco'));
+  assert.match(body, /&#64;marco/);
+});

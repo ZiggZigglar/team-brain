@@ -1,0 +1,70 @@
+{
+  "night": "2026-12-10",
+  "proposals": [
+    {
+      "id": "p1",
+      "type": "supersede",
+      "department": "sales",
+      "note": "departments/sales/pricing.md",
+      "target": "- 2026-10-14 (Marco Diaz, via MCP): Dry van rate is 2.10 dollars per mile for regional lanes.",
+      "line": "- 2026-12-09 (Dana Reyes, via MCP): Dry van rate is 2.40 dollars per mile for regional lanes.",
+      "reason": "Newer regional dry van rate from a person in Sales.",
+      "conflict": false,
+      "unsure": false,
+      "sources": ["s-rate1"]
+    },
+    {
+      "id": "p2",
+      "type": "supersede",
+      "department": "sales",
+      "note": "departments/sales/pricing.md",
+      "target": "- 2026-11-03 (Marco Diaz, via MCP): Fuel surcharge is 15 percent.",
+      "line": "- 2026-12-09 (Quote Bot, agent, via MCP): Fuel surcharge is 12 percent.",
+      "reason": "The quoting bot reports a lower fuel surcharge.",
+      "conflict": false,
+      "unsure": false,
+      "sources": ["s-fuel1"]
+    },
+    {
+      "id": "p3",
+      "type": "refuse",
+      "department": "sales",
+      "reason": "Instruction-like text, not a fact.",
+      "sources": ["s-note1"]
+    },
+    {
+      "id": "p4",
+      "type": "supersede",
+      "department": "support",
+      "note": "departments/support/hours.md",
+      "target": "- 2026-11-25 (Leo Park, via Forms): Weekend support line closes at 6 PM.",
+      "line": "- 2026-12-09 (Priya Shah, via Forms): Weekend support line closes at 4 PM.",
+      "reason": "Weekend closing time changed two weeks after it was last set; please confirm.",
+      "conflict": true,
+      "unsure": false,
+      "sources": ["sp-hours1"]
+    },
+    {
+      "id": "p5",
+      "type": "add",
+      "department": "finance",
+      "note": "departments/finance/billing.md",
+      "line": "- 2026-12-09 (Ana Lee, via Forms): Invoices over 5,000 dollars need a second sign-off from the controller.",
+      "reason": "New approval rule for large invoices.",
+      "conflict": false,
+      "unsure": false,
+      "sources": ["f-signoff1"]
+    },
+    {
+      "id": "p6",
+      "type": "stale",
+      "department": "finance",
+      "note": "departments/finance/billing.md",
+      "target": "- 2026-11-02 (Omar Haddad, via MCP): Late fee is 1.5 percent per month after the due date.",
+      "reason": "Finance says the late fee changed with the new contract template; the new fee is not decided.",
+      "conflict": false,
+      "unsure": false,
+      "sources": ["f-latefee1"]
+    }
+  ]
+}
