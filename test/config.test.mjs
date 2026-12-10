@@ -29,6 +29,7 @@ test('defaults are filled in', () => {
   assert.equal(c.thresholds.undoWindowDays, 7);
   assert.equal(c.thresholds.approvalTimeoutDays, 28);
   assert.equal(c.thresholds.pendingFlagDays, 3);
+  assert.equal(c.thresholds.nudgeEveryDays, 7);
 });
 
 test('partial overrides keep other defaults and do not mutate input', () => {

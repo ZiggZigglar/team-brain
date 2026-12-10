@@ -44,7 +44,8 @@ validator, so a typo is reported in plain words.
 | `thresholds.newDepartmentReviewDays` | `30` | Days after `addedOn` during which every change waits for approval. |
 | `thresholds.undoWindowDays` | `7` | How long a champion can undo an auto-merged change. No answer means Keep. |
 | `thresholds.approvalTimeoutDays` | `28` | A pending approval older than this is labeled `timed-out` (it stays open). |
-| `thresholds.pendingFlagDays` | `3` | The weekly digest flags approvals pending longer than this. |
+| `thresholds.pendingFlagDays` | `3` | The weekly digest flags approvals pending longer than this. The daily sweep also sends the champion a first reminder at this age. |
+| `thresholds.nudgeEveryDays` | `7` | Days between reminders to the champion, until the approval times out. |
 
 The guard reads thresholds from the "before" copy of the repo, and fails the night if a run
 changed them.

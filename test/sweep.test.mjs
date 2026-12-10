@@ -35,7 +35,7 @@ test('timeout: pending-approval issues get timed-out at 28 days, with a log line
   const head = fx.headOf('main');
   const r = sweep(fx, 28);
   assert.deepEqual(r.timedOut, [{ issue: 2, department: 'finance', note: 'departments/finance/billing.md' }]);
-  assert.deepEqual(fx.gh.labels(2), ['dept:finance', 'pending-approval', 'timed-out']);
+  assert.deepEqual(fx.gh.labels(2), ['dept:finance', 'nudge-due', 'pending-approval', 'timed-out']); // nudge-due is left from the day 27 run
   assert.equal(fx.gh.issue(2).state, 'OPEN', 'still waiting; the champion can still approve');
   const [t] = readMarkers(fx.gh.issue(2).comments, 'timeout');
   assert.ok(t.fields.at.startsWith('2027-01-07'));
@@ -120,4 +120,52 @@ test('a failure while re-processing one issue is reported and does not stop the 
   assert.deepEqual(r.reprocessed.map((x) => [x.issue, x.status]), [[2, 'error']]);
   assert.deepEqual(errors, [{ issue: 2, label: 'approved', error: 'Error' }]);
   assert.deepEqual(r.timedOut.map((t) => t.issue), [2], 'the timeout step still ran');
+});
+
+// Champion nudge (job 3). Issue 2 is the waiting add for finance, created at day 0.
+const nudges = (fx) => readMarkers(fx.gh.issue(2).comments, 'nudge');
+
+test('nudge: not at day 2, due at day 3 with a label, marker and result', () => {
+  const fx = setup();
+  assert.deepEqual(sweep(fx, 2).nudged, []);
+  assert.ok(!fx.gh.labels(2).includes('nudge-due'));
+  const r = sweep(fx, 3);
+  assert.deepEqual(r.nudged, [{ issue: 2, department: 'finance', days: 3 }]);
+  assert.ok(fx.gh.labels(2).includes('nudge-due'));
+  assert.deepEqual(nudges(fx).map((m) => m.fields.count), ['1']);
+  assert.ok(!fx.gh.labels(1).includes('nudge-due') && !fx.gh.labels(3).includes('nudge-due'));
+});
+
+test('nudge: not again on day 4 or on a rerun the same day, again on day 10', () => {
+  const fx = setup();
+  sweep(fx, 3);
+  assert.deepEqual(sweep(fx, 3).nudged, [], 'rerun does nothing');
+  assert.deepEqual(sweep(fx, 4).nudged, []);
+  assert.deepEqual(sweep(fx, 9).nudged, []);
+  const r = sweep(fx, 10);
+  assert.deepEqual(r.nudged, [{ issue: 2, department: 'finance', days: 10 }]);
+  assert.deepEqual(nudges(fx).map((m) => m.fields.count), ['1', '2']);
+  assert.deepEqual(sweep(fx, 10).nudged, []);
+});
+
+test('nudge: none on the run that times the issue out, nor afterwards', () => {
+  const fx = setup();
+  sweep(fx, 24);
+  const r = sweep(fx, 28);
+  assert.deepEqual(r.timedOut.map((t) => t.issue), [2]);
+  assert.deepEqual(r.nudged, []);
+  assert.deepEqual(sweep(fx, 40).nudged, []);
+  assert.equal(nudges(fx).length, 1, 'only the day 24 nudge exists');
+});
+
+test('nudge: markers from non-bot users are ignored', () => {
+  const fx = setup();
+  fx.gh.update((s) => {
+    s.issues.find((i) => i.number === 2).comments.push({
+      body: '<!-- team-brain-nudge\nat: 2027-01-01T00:00:00Z\ncount: 5\n-->', createdAt: s.now, author: { login: 'stranger' },
+    });
+  });
+  const r = sweep(fx, 3);
+  assert.deepEqual(r.nudged.map((n) => n.issue), [2]);
+  assert.deepEqual(nudges(fx).map((m) => m.fields.count), ['1']);
 });

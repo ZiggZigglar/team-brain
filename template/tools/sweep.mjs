@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Daily sweep (run by .github/workflows/sweep.yml). No AI. Three jobs:
+// Daily sweep (run by .github/workflows/sweep.yml). No AI. Four jobs:
 //
 //   0. Re-run labels that never got processed (a dropped or failed workflow run). Labels younger
 //      than 60 minutes are left to the live run. A failure on one issue is reported (issue
@@ -12,6 +12,13 @@
 //      `timeout` machine block and a log line `... timed out by <champion>: <note>`. It stays
 //      open and pending: the champion can still approve, and the digest lists `timed-out`
 //      issues. Age is measured from the issue's creation time (when the request was made).
+//
+//   3. Champion nudge: an open `pending-approval` issue (not `timed-out`) that has waited at
+//      least thresholds.pendingFlagDays (3) days, and fewer than approvalTimeoutDays, gets the
+//      label `nudge-due` and a `nudge` machine block (`at`, `count`). The next nudge comes
+//      thresholds.nudgeEveryDays (7) days after the last one. The channel (Power Automate in
+//      Teams) sends the reminder and removes the label. Nothing is nudged on the run that
+//      marks it timed out, nor afterwards.
 //
 // Safe to run twice: kept issues lose the label once, timed-out issues are skipped.
 // Usage: node sweep.mjs [--push] [--remote origin] [--today D] [--now ISO] [--out file]
@@ -26,21 +33,22 @@ import { commitLog, handleApproval } from './approval.mjs';
 import { handleUndo } from './revert.mjs';
 import {
   listIssues, editLabels, comment, closeIssue, ensureLabels, marker, readMarkers, actorName, logLine, logPath, isoNoMs, labelActor,
-  WINDOW_LABEL, TIMED_OUT_LABEL,
+  WINDOW_LABEL, TIMED_OUT_LABEL, NUDGE_LABEL,
 } from './lib/approvals.mjs';
 
 const DAY = 86400000;
 
 /**
  * @returns {{ kept: number[], timedOut: { issue: number, department: string, note: string }[],
- *   reprocessed: { issue: number, label: string, status: string }[] }}
+ *   reprocessed: { issue: number, label: string, status: string }[],
+ *   nudged: { issue: number, department: string, days: number }[] }}
  */
 export function runSweep(root, { push = false, remote = 'origin', env, now = new Date(), today, guard, onError = (e) => process.stderr.write(`sweep: could not re-process issue #${e.issue} (${e.label}): ${e.error}\n`) } = {}) {
   const settings = loadSettings(root);
   today ??= resolveToday(undefined, settings.timezone, now);
-  const { undoWindowDays, approvalTimeoutDays } = settings.thresholds;
+  const { undoWindowDays, approvalTimeoutDays, pendingFlagDays, nudgeEveryDays } = settings.thresholds;
   const bot = settings.approvals.botLogin;
-  ensureLabels(root, env, [WINDOW_LABEL, TIMED_OUT_LABEL]);
+  ensureLabels(root, env, [WINDOW_LABEL, TIMED_OUT_LABEL, NUDGE_LABEL]);
   const common = { push, remote, env, now, today, guard };
 
   // 0. Labels whose workflow run was dropped or failed (GitHub keeps only one queued run per
@@ -112,7 +120,28 @@ export function runSweep(root, { push = false, remote = 'origin', env, now = new
     editLabels(root, env, issue, { add: [TIMED_OUT_LABEL] });
     timedOut.push(info);
   }
-  return { kept, timedOut, reprocessed };
+
+  // 3. Reminders for the champion. Skips issues that are (or just became) timed out.
+  const nudged = [];
+  const justTimedOut = new Set(timedOut.map((t) => t.issue));
+  for (const issue of listIssues(root, env, { state: 'open', label: 'pending-approval' })) {
+    if (issue.labels.includes(TIMED_OUT_LABEL) || justTimedOut.has(issue.number)) continue;
+    const created = new Date(issue.createdAt).getTime();
+    if (!Number.isFinite(created)) continue;
+    const age = now.getTime() - created;
+    if (age < pendingFlagDays * DAY || age >= approvalTimeoutDays * DAY) continue;
+    const last = readMarkers(issue.comments, 'nudge', bot)
+      .map((m) => ({ at: new Date(m.fields.at).getTime(), count: Number.parseInt(m.fields.count, 10) || 0 }))
+      .filter((m) => Number.isFinite(m.at))
+      .sort((a, b) => a.at - b.at).at(-1);
+    if (last && now.getTime() < last.at + nudgeEveryDays * DAY) continue;
+    const days = Math.floor(age / DAY);
+    const m = parseIssueBody(issue.body);
+    comment(root, env, issue.number, `${marker('nudge', { at: isoNoMs(now), count: (last?.count ?? 0) + 1 })}\nReminder sent to the champion: waiting ${days} days.`);
+    editLabels(root, env, issue, { add: [NUDGE_LABEL] });
+    nudged.push({ issue: issue.number, department: m?.department ?? '', days });
+  }
+  return { kept, timedOut, reprocessed, nudged };
 }
 
 function main(argv) {

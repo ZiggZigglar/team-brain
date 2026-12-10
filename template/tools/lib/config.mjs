@@ -15,6 +15,7 @@ export const DEFAULT_THRESHOLDS = Object.freeze({
   undoWindowDays: 7,
   approvalTimeoutDays: 28,
   pendingFlagDays: 3,
+  nudgeEveryDays: 7,
 });
 
 export const DEFAULT_EDITOR = Object.freeze({ model: 'claude-sonnet-5-5', maxTurns: 30 });

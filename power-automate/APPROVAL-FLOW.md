@@ -116,6 +116,33 @@ Trigger: **Recurrence**, every 15 minutes. Same claim-then-ask shape as Flow 1:
 adds a log line and comments on the issue. If the note was edited by hand afterwards, the revert
 may conflict; the issue then gets a comment asking an admin to fix it by hand.
 
+## Flow 3: reminders
+
+When an approval has waited 3 days (and every 7 days after that, until it times out) the daily
+sweep adds the label `nudge-due` to the issue. This flow sends the champion the same question
+again and then removes the label. The sweep never does both for the same reminder, so a
+reminder is sent once.
+
+Trigger: **Recurrence**, every 15 minutes. Standard connectors only (GitHub, Approvals).
+
+1. **Find issues by state and keyword**: state `open`.
+2. **Filter array**: labels contain `nudge-due` and `pending-approval` and do not contain
+   `timed-out`.
+3. **Apply to each** kept issue (concurrent, like Flow 1 Loop B):
+   1. **Get a particular issue** (fresh labels). If it no longer has `nudge-due`, skip it.
+   2. **Update an Issue** with labels = current labels minus `nudge-due` (claim the reminder
+      first, so a second run cannot send it twice). Update an Issue replaces the whole list.
+   3. Look up the champion in the same department map as Flow 1, then send the question again:
+      **Start and wait for an approval** (type **Approve/Reject - First to respond**), title
+      `Reminder: waiting N days - <issue title>`, where N is whole days since the issue was
+      created, with the issue link in the details. (Or send a Teams or Outlook message with the
+      link.) Set the timeout so it ends when the issue would time out.
+   4. If the champion answers `Approve` or `Reject`: **Get a particular issue** (fresh
+      labels), then **Update an Issue** with labels = current labels plus `approved` or
+      `rejected`, as in Flow 1.
+
+The weekly admin digest keeps its own flag for approvals pending longer than 3 days.
+
 ## If a workflow run is lost
 
 GitHub keeps only one running and one waiting run per concurrency group, so `approval.yml` uses

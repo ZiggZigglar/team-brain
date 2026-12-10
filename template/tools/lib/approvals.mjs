@@ -8,11 +8,13 @@ import { DEFAULT_BOT_LOGIN } from './config.mjs';
 
 export const WINDOW_LABEL = 'undo-window';
 export const TIMED_OUT_LABEL = 'timed-out';
+export const NUDGE_LABEL = 'nudge-due';
 export const BRANCH_RE = /^brain\/\d{4}-\d{2}-\d{2}\/[A-Za-z0-9][A-Za-z0-9_-]{0,71}$/;
 export const SHA_RE = /^[0-9a-f]{40}$/;
 const LABEL_INFO = {
   [WINDOW_LABEL]: ['C5DEF5', 'Merged; the champion can still undo this'],
   [TIMED_OUT_LABEL]: ['B60205', 'Waited too long for the champion'],
+  [NUDGE_LABEL]: ['FEF2C0', 'The champion is due a reminder'],
 };
 
 const names = (list) => (Array.isArray(list) ? list.map((l) => l.name) : []);
