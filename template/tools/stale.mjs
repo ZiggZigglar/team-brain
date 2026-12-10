@@ -17,8 +17,10 @@ export function markStaleContent(content, today, staleDays = 90) {
     if (!p || p.kind !== 'fact') return part;
     const stale = isStale(p, today, staleDays);
     if (stale === p.stale) return part;
+    let text;
+    try { text = formatFact({ ...p, stale }); } catch { return part; }
     if (stale) marked++; else cleared++;
-    return { ...part, text: formatFact({ ...p, stale }) };
+    return { ...part, text };
   });
   return { content: joinLines(parts), marked, cleared };
 }

@@ -93,3 +93,11 @@ test('markStaleRepo walks notes and writes only changed files', () => {
   assert.deepEqual(res.files, ['departments/ops/a.md']);
   assert.equal(markStaleRepo(r, TODAY).marked, 0);
 });
+
+test('stale run skips hand-edited lines it cannot parse instead of crashing', () => {
+  const bad = '- 2026-01-01 (A, via B, via MCP): odd author';
+  const good = '- 2026-01-01 (Jane Doe, via MCP): Fact.';
+  const res = markStaleContent(`${bad}\n${good}\n`, TODAY);
+  assert.equal(res.marked, 1);
+  assert.equal(res.content, `${bad}\n${good} [stale]\n`);
+});

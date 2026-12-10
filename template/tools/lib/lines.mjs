@@ -12,6 +12,8 @@ export const STALE_MARKER = ' [stale]';
 const D = '\\d{4}-\\d{2}-\\d{2}';
 const HEAD = `\\((.+?)(, agent)?, via (MCP|Forms|editor)\\)`;
 const FACT = new RegExp(`^- (${D}) ${HEAD}: (.+?)(?: \\(reconfirmed (${D})\\))?( \\[stale\\])?$`);
+// Authors formatFact would refuse; parseLine rejects them too so tools never crash on them.
+const BAD_AUTHOR = /, via |, agent/;
 const STRUCK = new RegExp(`^- ~~(${D}) ${HEAD}: (.+?)~~ \\(superseded (${D}) by ([^:]+): (.+)\\)$`);
 
 /**
@@ -23,6 +25,7 @@ const STRUCK = new RegExp(`^- ~~(${D}) ${HEAD}: (.+?)~~ \\(superseded (${D}) by 
 export function parseLine(line) {
   if (typeof line !== 'string') return null;
   let m = FACT.exec(line);
+  if (m && BAD_AUTHOR.test(m[2])) return null;
   if (m) {
     if (!isIsoDate(m[1]) || (m[6] && !isIsoDate(m[6]))) return null;
     return {
@@ -31,6 +34,7 @@ export function parseLine(line) {
     };
   }
   m = STRUCK.exec(line);
+  if (m && BAD_AUTHOR.test(m[2])) return null;
   if (m) {
     if (!isIsoDate(m[1]) || !isIsoDate(m[6])) return null;
     return {
@@ -56,7 +60,7 @@ function checkFields({ date, author, door, text }) {
     if (typeof v !== 'string' || v.trim() === '') throw new Error(`${k} is required`);
     if (/[\r\n]/.test(v)) throw new Error(`${k} must be one line`);
   }
-  if (/, via |, agent/.test(author)) throw new Error('author may not contain ", via" or ", agent"');
+  if (BAD_AUTHOR.test(author)) throw new Error('author may not contain ", via" or ", agent"');
 }
 
 const headOf = (f) => `(${f.author}${f.agent ? ', agent' : ''}, via ${f.door})`;
@@ -93,7 +97,8 @@ export function strikeLine(line, { date, by, reason }) {
 /** Add or replace the reconfirmed date. Clears a stale marker. */
 export function reconfirmLine(line, date) {
   const p = parseLine(line);
-  if (!p || p.kind !== 'fact') throw new Error(`Not a live fact line: ${line}`);
+  if (!p) return line; // unparseable (hand-edited) lines are left alone
+  if (p.kind !== 'fact') throw new Error(`Not a live fact line: ${line}`);
   return formatFact({ ...p, reconfirmed: date, stale: false });
 }
 

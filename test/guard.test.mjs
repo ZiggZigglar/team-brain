@@ -121,3 +121,46 @@ test('CLI: exit 1 and JSON listing on violation, 0 on pass', () => {
   const [b2, a2] = pair(`${F}${L(1)}\n`, `${F}${L(1)}\n`);
   assert.equal(spawnSync('node', ['template/tools/guard.mjs', b2, a2, '--json'], { encoding: 'utf8' }).status, 0);
 });
+
+test('thresholds come from the before tree; a loosened after config is a violation', () => {
+  const [b, a] = pair(`${F}${'p'.repeat(500)}\n`, `${F}${'p'.repeat(100)}\n`);
+  put(a, '.team-brain/config.json', JSON.stringify({ thresholds: { shrinkPercent: 100 } }));
+  const r = checkTrees(b, a);
+  assert.equal(r.ok, false);
+  assert.ok(r.violations.some((v) => v.type === 'shrunk'));
+  assert.ok(r.violations.some((v) => v.type === 'thresholds-changed'));
+  const cli = spawnSync('node', ['template/tools/guard.mjs', b, a, '--json'], { encoding: 'utf8' });
+  assert.equal(cli.status, 1);
+});
+
+test('a live (unstruck) fact moved to the archive fails', () => {
+  const b = tmp(), a = tmp();
+  put(b, 'departments/ops/dock.md', `${F}${L(3)}\n${L(1)}\n`);
+  put(a, 'departments/ops/dock.md', `${F}${L(3)}\n`);
+  put(a, 'departments/ops/archive/dock.md', `${fm({ status: 'archived' })}${L(1)}\n`);
+  const r = checkTrees(b, a);
+  assert.equal(r.ok, false);
+  assert.ok(r.violations.some((v) => v.type === 'vanished-line'));
+});
+
+test('a struck line already in the before archive gets no credit for leaving the note', () => {
+  const struck = strikeLine(L(1), { date: '2026-10-01', by: 'editor', reason: 'changed' });
+  const b = tmp(), a = tmp();
+  put(b, 'departments/ops/dock.md', `${F}${L(3)}\n${struck}\n`);
+  put(b, 'departments/ops/archive/dock.md', `${F}${struck}\n`);
+  put(a, 'departments/ops/dock.md', `${F}${L(3)}\n`);
+  put(a, 'departments/ops/archive/dock.md', `${F}${struck}\n`);
+  assert.equal(checkTrees(b, a).ok, false);
+});
+
+test('nested INDEX.md notes are guarded; department INDEX.md is not', () => {
+  const b = tmp(), a = tmp();
+  put(b, 'departments/ops/sub/INDEX.md', `${F}${'p'.repeat(300)}\n${L(1)}\n`);
+  put(a, 'departments/ops/sub/INDEX.md', `${F}${'p'.repeat(300)}\n`);
+  assert.ok(checkTrees(b, a).violations.some((v) => v.type === 'vanished-line'));
+});
+
+test('duplicate fact lines are counted', () => {
+  const [b, a] = pair(`${F}${'p'.repeat(2000)}\n${L(1)}\n${L(1)}\n`, `${F}${'p'.repeat(2000)}\n${L(1)}\n`);
+  assert.ok(checkTrees(b, a).violations.some((v) => v.type === 'vanished-line'));
+});

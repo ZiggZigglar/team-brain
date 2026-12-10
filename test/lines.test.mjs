@@ -100,3 +100,14 @@ test('factKey ignores struck, reconfirmed and stale state', () => {
   assert.equal(factKey(parseLine(`${FACT} (reconfirmed 2027-01-02) [stale]`)), k);
   assert.equal(factKey(parseLine(strikeLine(FACT, { date: '2026-12-11', by: 'editor', reason: 'r' }))), k);
 });
+
+test('parseLine rejects authors that formatFact would reject', () => {
+  assert.equal(parseLine('- 2026-12-10 (Bob, agent smith, via MCP): x'), null);
+  assert.equal(parseLine('- 2026-12-10 (A, via B, via MCP): x'), null);
+  assert.equal(looksLikeFactLine('- 2026-12-10 (A, via B, via MCP): x'), true);
+});
+
+test('reconfirmLine leaves unparseable lines alone instead of throwing', () => {
+  const bad = '- 2026-12-10 (A, via B, via MCP): x';
+  assert.equal(reconfirmLine(bad, '2027-01-01'), bad);
+});

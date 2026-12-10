@@ -72,7 +72,13 @@ export function listDepartments(repoRoot) {
   return readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort();
 }
 
-const NOT_NOTES = new Set(['INDEX.md', 'RULES.md', 'README.md']);
+// Only files the indexer or setup own at these exact spots are not notes. Everything
+// deeper (for example departments/x/sub/INDEX.md) is a note. The guard uses the same rule.
+const DEPT_NOT_NOTES = new Set(['INDEX.md', 'RULES.md', 'README.md']);
+const COMPANY_NOT_NOTES = new Set(['README.md']);
+
+/** True for the generated index at the root of a department folder (path relative to departments/). */
+export const isGeneratedIndex = (relFromDepartments) => /^[^/]+\/INDEX\.md$/.test(relFromDepartments);
 
 /**
  * Note files of a repo, as repo-relative paths: `company/*.md` (not README.md) and
@@ -82,11 +88,11 @@ const NOT_NOTES = new Set(['INDEX.md', 'RULES.md', 'README.md']);
 export function listNoteFiles(repoRoot, { includeArchive = false } = {}) {
   const out = [];
   for (const f of listFiles(join(repoRoot, 'company'))) {
-    if (f.endsWith('.md') && !NOT_NOTES.has(f)) out.push(`company/${f}`);
+    if (f.endsWith('.md') && !COMPANY_NOT_NOTES.has(f)) out.push(`company/${f}`);
   }
   for (const d of listDepartments(repoRoot)) {
     for (const f of listFiles(join(repoRoot, 'departments', d))) {
-      if (!f.endsWith('.md') || NOT_NOTES.has(f)) continue;
+      if (!f.endsWith('.md') || DEPT_NOT_NOTES.has(f)) continue;
       if (f.startsWith('log/')) continue;
       if (f.startsWith('archive/') && !includeArchive) continue;
       out.push(`departments/${d}/${f}`);

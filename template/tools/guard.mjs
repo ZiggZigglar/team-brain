@@ -7,7 +7,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseLine, factKey, splitLines } from './lib/lines.mjs';
-import { listFiles } from './lib/notes.mjs';
+import { listFiles, isGeneratedIndex } from './lib/notes.mjs';
 import { loadSettings, parseArgs } from './lib/settings.mjs';
 import { archivePathFor } from './archive.mjs';
 
@@ -15,7 +15,9 @@ function guardedFiles(root) {
   const out = [];
   for (const top of ['company', 'departments']) {
     for (const f of listFiles(join(root, top))) {
-      if (f.endsWith('.md') && f !== 'INDEX.md' && !f.endsWith('/INDEX.md')) out.push(`${top}/${f}`);
+      if (!f.endsWith('.md')) continue;
+      if (top === 'departments' && isGeneratedIndex(f)) continue;
+      out.push(`${top}/${f}`);
     }
   }
   return out;
@@ -26,7 +28,7 @@ function factsOf(text) {
   const out = [];
   for (const part of splitLines(text)) {
     const p = parseLine(part.text);
-    if (p) out.push({ key: factKey(p), line: part.text, bytes: Buffer.byteLength(part.text + part.eol) });
+    if (p) out.push({ key: factKey(p), struck: p.kind === 'struck', line: part.text, bytes: Buffer.byteLength(part.text + part.eol) });
   }
   return out;
 }
@@ -35,8 +37,16 @@ function factsOf(text) {
  * Returns { ok, violations } where each violation is
  * { type: 'vanished-line'|'shrunk'|'missing-file', file, ... }.
  */
-export function checkTrees(beforeDir, afterDir, { shrinkPercent = 10 } = {}) {
+export function checkTrees(beforeDir, afterDir, { shrinkPercent } = {}) {
   const violations = [];
+  // Thresholds come from the trusted before tree (or the explicit option), never from
+  // the tree under test. Any change to them between the trees is itself a violation.
+  const beforeT = loadSettings(beforeDir).thresholds;
+  const afterT = loadSettings(afterDir).thresholds;
+  shrinkPercent ??= beforeT.shrinkPercent;
+  for (const k of Object.keys(beforeT)) {
+    if (beforeT[k] !== afterT[k]) violations.push({ type: 'thresholds-changed', file: '.team-brain/config.json', key: k, before: beforeT[k], after: afterT[k] });
+  }
   for (const rel of guardedFiles(beforeDir)) {
     const before = readFileSync(join(beforeDir, rel), 'utf8');
     const afterPath = join(afterDir, rel);
@@ -45,16 +55,19 @@ export function checkTrees(beforeDir, afterDir, { shrinkPercent = 10 } = {}) {
     if (!exists) violations.push({ type: 'missing-file', file: rel });
 
     const archRel = archivePathFor(rel);
-    const archKeys = new Set();
-    if (archRel && existsSync(join(afterDir, archRel))) {
-      for (const f of factsOf(readFileSync(join(afterDir, archRel), 'utf8'))) archKeys.add(f.key);
-    }
-    const afterKeys = new Set(factsOf(after).map((f) => f.key));
+    const keysOf = (dir) => (archRel && existsSync(join(dir, archRel))
+      ? new Set(factsOf(readFileSync(join(dir, archRel), 'utf8')).map((f) => f.key)) : new Set());
+    const archKeys = keysOf(afterDir);
+    const beforeArchKeys = keysOf(beforeDir);
+    const afterCounts = new Map();
+    for (const f of factsOf(after)) afterCounts.set(f.key, (afterCounts.get(f.key) ?? 0) + 1);
 
     let movedBytes = 0;
     for (const f of factsOf(before)) {
-      if (afterKeys.has(f.key)) continue;
-      if (archKeys.has(f.key) && !rel.includes('/archive/')) { movedBytes += f.bytes; continue; }
+      const n = afterCounts.get(f.key) ?? 0;
+      if (n > 0) { afterCounts.set(f.key, n - 1); continue; }
+      // Archive credit only for a struck line that was not already archived before.
+      if (f.struck && archKeys.has(f.key) && !beforeArchKeys.has(f.key) && !rel.includes('/archive/')) { movedBytes += f.bytes; continue; }
       violations.push({ type: 'vanished-line', file: rel, line: f.line });
     }
 
@@ -76,8 +89,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     process.exit(2);
   }
   const [before, after] = positional;
-  const { thresholds } = loadSettings(after);
-  const res = checkTrees(before, after, { shrinkPercent: thresholds.shrinkPercent });
+  const res = checkTrees(before, after);
   if (flags.json) console.log(JSON.stringify(res, null, 2));
   else if (res.ok) console.log('Guard: passed.');
   else for (const v of res.violations) console.log(`${v.type}: ${v.file}${v.line ? `  ${v.line}` : ''}${v.percent ? `  (${v.percent}% smaller)` : ''}`);
