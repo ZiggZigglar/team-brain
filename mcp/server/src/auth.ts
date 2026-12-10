@@ -55,6 +55,8 @@ export interface VerifierOptions {
   /** Short scope name that must be in `scp`, for example brain.use. */
   requiredScope: string;
   fetch: typeof fetch;
+  /** Client apps allowed to call (checked against `azp`). Empty: any client the tenant allows. */
+  allowedClientIds?: string[];
   /** Milliseconds since the epoch (tests). */
   now?: () => number;
 }
@@ -75,8 +77,13 @@ export function createVerifier(opts: VerifierOptions) {
   const now = opts.now ?? (() => Date.now());
   const issuer = issuerFor(opts.tenantId);
   let keys: Map<string, JwkWithKid> | null = null;
+  /** When the key list was last fetched successfully. */
   let fetchedAt = 0;
+  /** When a fetch was last started, success or not: the cooldown counts from here. */
+  let attemptedAt = -Infinity;
   let jwksUri: string | null = null;
+  /** One fetch at a time: concurrent requests wait for the same one. */
+  let loading: Promise<void> | null = null;
 
   async function getJson(url: string, what: string): Promise<any> {
     let res: Response;
@@ -86,10 +93,15 @@ export function createVerifier(opts: VerifierOptions) {
       throw new Error(`could not reach Microsoft Entra for the ${what}`);
     }
     if (!res.ok) throw new Error(`Microsoft Entra ${what} request failed (${res.status})`);
-    return res.json();
+    try {
+      return await res.json();
+    } catch {
+      // Never the parser's message: it quotes the reply.
+      throw new Error(`Microsoft Entra ${what} response is not JSON`);
+    }
   }
 
-  async function loadKeys(): Promise<void> {
+  async function fetchKeys(): Promise<void> {
     if (!jwksUri) {
       const meta = await getJson(openIdConfigUrl(opts.tenantId), 'OpenID metadata');
       if (meta?.issuer !== issuer) throw new Error('Microsoft Entra OpenID metadata names a different issuer');
@@ -105,12 +117,29 @@ export function createVerifier(opts: VerifierOptions) {
     fetchedAt = now();
   }
 
+  /** Start a fetch, or join the one in progress. The attempt time is set before fetching. */
+  function loadKeys(): Promise<void> {
+    if (!loading) {
+      attemptedAt = now();
+      loading = fetchKeys().finally(() => { loading = null; });
+    }
+    return loading;
+  }
+
   async function keyFor(kid: string): Promise<JwkWithKid> {
-    if (!keys || now() - fetchedAt > JWKS_MAX_AGE_MS) await loadKeys();
-    let k = keys!.get(kid);
-    if (!k && now() - fetchedAt >= JWKS_REFETCH_COOLDOWN_MS) {
-      // Entra rotates keys; a kid we have not seen may be new. Fetch once more.
+    const mayFetch = () => loading !== null || now() - attemptedAt >= JWKS_REFETCH_COOLDOWN_MS;
+    if (!keys) {
+      // Nothing cached yet. After a failed first fetch, wait out the cooldown.
+      if (!mayFetch()) throw new Error('Microsoft Entra signing keys are not available yet (retrying shortly)');
       await loadKeys();
+    } else if (now() - fetchedAt > JWKS_MAX_AGE_MS && mayFetch()) {
+      // Stale: refresh, but keep serving the cached keys if the refresh fails.
+      await loadKeys().catch(() => {});
+    }
+    let k = keys!.get(kid);
+    if (!k && mayFetch()) {
+      // Entra rotates keys; a kid we have not seen may be new. Fetch once more (shared, rate limited).
+      await loadKeys().catch(() => {});
       k = keys!.get(kid);
     }
     if (!k) throw invalid('token was signed with an unknown key');
@@ -147,13 +176,17 @@ export function createVerifier(opts: VerifierOptions) {
     if (c.nbf !== undefined && (typeof c.nbf !== 'number' || t < c.nbf - LEEWAY_SECONDS)) throw invalid('token is not valid yet');
     const scopes = typeof c.scp === 'string' ? c.scp.split(' ') : [];
     if (!scopes.includes(opts.requiredScope)) throw new AuthError(403, 'insufficient_scope', `token lacks the ${opts.requiredScope} scope`);
+    const allowed = opts.allowedClientIds ?? [];
+    if (allowed.length && !(typeof c.azp === 'string' && allowed.includes(c.azp))) {
+      throw new AuthError(403, 'access_denied', 'This app is not allowed to use the brain (client not in ALLOWED_CLIENT_IDS).');
+    }
     return c;
   }
 
   return { verify };
 }
 
-export interface SignedInUser { name: string; email: string; groups: string[] }
+export interface SignedInUser { name: string; email: string; groups: string[]; id?: string }
 
 /**
  * The person behind a checked token. Groups come from the `groups` claim (Entra group ids).
@@ -166,11 +199,15 @@ export function userFromClaims(c: Claims): SignedInUser {
   if (c._claim_names && typeof c._claim_names === 'object' && Object.hasOwn(c._claim_names, 'groups')) {
     throw new AuthError(403, 'access_denied', 'You are in too many groups for the sign-in to list them (Entra group overage), so the brain cannot tell which departments you may read. Ask your admin to limit the groups claim to the groups the brain uses (see HOSTED-SERVER.md).');
   }
-  const email = [c.preferred_username, c.email].find((v) => typeof v === 'string' && v.includes('@'));
-  if (!email) throw new AuthError(403, 'access_denied', 'The sign-in has no email address for you (preferred_username or email claim).');
+  // Only preferred_username (the sign-in name). The optional `email` claim is not used: for
+  // guests it can be any address the guest typed, so it is not a trustworthy author.
+  const email = typeof c.preferred_username === 'string' && c.preferred_username.includes('@') ? c.preferred_username : null;
+  if (!email) throw new AuthError(403, 'access_denied', 'The sign-in has no email-style user name for you (preferred_username claim).');
   const name = typeof c.name === 'string' && c.name.trim() !== '' ? c.name.trim() : email;
   const groups = Array.isArray(c.groups) ? c.groups.filter((g): g is string => typeof g === 'string') : [];
-  return { name, email, groups };
+  const user: SignedInUser = { name, email, groups };
+  if (typeof c.oid === 'string' && c.oid !== '') user.id = c.oid;
+  return user;
 }
 
 export interface ResourceOptions {

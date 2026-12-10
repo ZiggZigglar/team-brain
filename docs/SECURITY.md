@@ -35,6 +35,11 @@ package keeps a byte-identical copy; `npm run sync-scanner` updates it.
 
 - Only in GitHub secrets (and your MCP server's own secret store). Neither repo contains a
   credential.
+- The hosted MCP server's GitHub access: use two tokens, a read-and-write one for the inbox
+  repo only (`BRAIN_GITHUB_TOKEN`) and a read-only one for the main repo
+  (`BRAIN_MAIN_GITHUB_TOKEN`). With a single token for both repos, that token can also write
+  the main repo, so a leaked copy could change the brain without the inbox, the nightly
+  checks or approvals.
 - Setup reads secrets from a hidden prompt and passes them to `gh secret set`. They are not
   saved in `team-brain.config.json`.
 - Secrets in use: the editor's sign-in (`ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, or the

@@ -17,7 +17,11 @@ export interface Settings {
   requiredScope: string;
   /** api://<client id>/<scope>, what a client asks Entra for. */
   fullScope: string;
+  /** Client apps allowed to call (token `azp`). Empty: any client the tenant lets in. */
+  allowedClientIds: string[];
   publicUrl: string;
+  /** Listen address. 0.0.0.0 (all) suits containers; 127.0.0.1 for a try-out on one computer. */
+  host: string;
   port: number;
   github: Omit<GithubCtx, 'fetch'>;
 }
@@ -56,10 +60,15 @@ export function loadSettings(env: Record<string, string | undefined>): Settings 
       errors.push('PUBLIC_URL is not a valid address');
     }
   }
+  const allowedClientIds = get('ALLOWED_CLIENT_IDS').split(/[\s,]+/).filter(Boolean);
+  for (const id of allowedClientIds) if (!GUID.test(id)) { errors.push('ALLOWED_CLIENT_IDS must be a comma-separated list of application (client) IDs (GUIDs)'); break; }
+  const host = get('HOST') || '0.0.0.0';
+  if (!/^[A-Za-z0-9.:-]+$/.test(host)) errors.push('HOST must be a listen address such as 0.0.0.0 or 127.0.0.1');
   const portText = get('PORT') || '8080';
   const port = Number(portText);
   if (!Number.isInteger(port) || port < 1 || port > 65535) errors.push('PORT must be a number from 1 to 65535');
   const token = need('BRAIN_GITHUB_TOKEN');
+  const mainToken = get('BRAIN_MAIN_GITHUB_TOKEN');
   const owner = need('BRAIN_OWNER');
   const mainRepo = need('BRAIN_MAIN_REPO');
   const inboxRepo = need('BRAIN_INBOX_REPO');
@@ -75,9 +84,11 @@ export function loadSettings(env: Record<string, string | undefined>): Settings 
     audiences: [...new Set([clientId, appIdUri])],
     requiredScope,
     fullScope: `${appIdUri}/${requiredScope}`,
+    allowedClientIds,
     publicUrl,
+    host,
     port,
-    github: { token, owner, mainRepo, inboxRepo, branch },
+    github: { token, owner, mainRepo, inboxRepo, branch, ...(mainToken ? { mainToken } : {}) },
   };
 }
 
@@ -144,7 +155,7 @@ export function makeGetContext({ github, config, now = () => new Date() }: {
     const user = authInfo?.extra?.user as SignedInUser | undefined;
     if (!user || typeof user.email !== 'string') throw new Error('not signed in');
     return {
-      user: { name: user.name, email: user.email, groups: [...user.groups], isAgent: false },
+      user: { name: user.name, email: user.email, groups: [...user.groups], isAgent: false, ...(user.id ? { id: user.id } : {}) },
       github,
       config: await config.get(),
       now,

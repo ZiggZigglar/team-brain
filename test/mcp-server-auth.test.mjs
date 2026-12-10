@@ -100,11 +100,79 @@ test('an Entra outage is a plain error (status only), not an AuthError', async (
   await assert.rejects(v.verify(signToken(k1)), (e) => !(e instanceof AuthError) && /\(503\)/.test(e.message) && !e.message.includes('secret body'));
 });
 
-test('userFromClaims takes name, email and groups', () => {
+test('userFromClaims takes name, preferred_username, groups and oid', () => {
   assert.deepEqual(userFromClaims(goodClaims()), { name: 'Dana Reyes', email: 'dana@bluebird.example', groups: ['g-sales'] });
-  assert.deepEqual(userFromClaims(goodClaims({ preferred_username: undefined, email: 'dana@bluebird.example', name: undefined, groups: undefined })),
-    { name: 'dana@bluebird.example', email: 'dana@bluebird.example', groups: [] });
-  assert.throws(() => userFromClaims(goodClaims({ preferred_username: 'dana' })), /no email/);
+  assert.deepEqual(userFromClaims(goodClaims({ oid: '0000-oid', name: undefined, groups: undefined })),
+    { name: 'dana@bluebird.example', email: 'dana@bluebird.example', groups: [], id: '0000-oid' });
+  assert.throws(() => userFromClaims(goodClaims({ preferred_username: 'dana' })), /no email-style user name/);
+  // The optional email claim is never used (a guest can set it to anything).
+  assert.throws(() => userFromClaims(goodClaims({ preferred_username: undefined, email: 'boss@bluebird.example' })), /preferred_username/);
+});
+
+test('an aud array is accepted when it holds this app, and a non-numeric nbf is refused', async () => {
+  const { v } = setup();
+  await v.verify(signToken(k1, goodClaims({ aud: ['other', CLIENT] })));
+  await rejects(v.verify(signToken(k1, goodClaims({ aud: ['other', 'another'] }))), 401, /audience does not match/);
+  await rejects(v.verify(signToken(k1, goodClaims({ nbf: 'soon' }))), 401, /not valid yet/);
+});
+
+test('ALLOWED_CLIENT_IDS limits which client apps may call', async () => {
+  const entra = fakeEntra([k1]);
+  const v = createVerifier({ tenantId: TENANT, audiences: [CLIENT], requiredScope: 'brain.use', allowedClientIds: ['client-app'], fetch: entra.fetch, now: () => NOW_MS });
+  await v.verify(signToken(k1));
+  const e = await v.verify(signToken(k1, goodClaims({ azp: 'other-app' }))).catch((x) => x);
+  assert.ok(e instanceof AuthError && e.status === 403 && e.code === 'access_denied' && /not allowed/.test(e.message));
+});
+
+test('concurrent requests at a cold start share one key fetch', async () => {
+  const { entra, v } = setup();
+  await Promise.all(Array.from({ length: 50 }, () => v.verify(signToken(k1))));
+  assert.equal(entra.jwksCalls(), 1);
+});
+
+test('concurrent unknown kids cause at most one refetch', async () => {
+  let now = NOW_MS;
+  const { entra, v } = setup({ now: () => now });
+  await v.verify(signToken(k1));
+  now += JWKS_REFETCH_COOLDOWN_MS;
+  const fakes = Array.from({ length: 50 }, (_, i) => signToken(makeKey(`fake${i % 3}`)));
+  const out = await Promise.allSettled(fakes.map((t) => v.verify(t)));
+  assert.ok(out.every((o) => o.status === 'rejected' && /unknown key/.test(o.reason.message)));
+  assert.equal(entra.jwksCalls(), 2);
+});
+
+test('a failed refetch also starts the cooldown', async () => {
+  let now = NOW_MS;
+  const entra = fakeEntra([k1]);
+  const calls = [];
+  // The first two calls (metadata, keys) work; every later call gets 429.
+  const v = createVerifier({ tenantId: TENANT, audiences: [CLIENT], requiredScope: 'brain.use', now: () => now,
+    fetch: async (url) => { calls.push(url); return calls.length > 2 ? new Response('busy', { status: 429 }) : entra.fetch(url); } });
+  await v.verify(signToken(k1));
+  now += JWKS_REFETCH_COOLDOWN_MS;
+  await rejects(v.verify(signToken(makeKey('fx'))), 401, /unknown key/); // refetch fails (429)
+  const after = calls.length;
+  for (let i = 0; i < 5; i++) await rejects(v.verify(signToken(makeKey(`fy${i}`))), 401, /unknown key/);
+  assert.equal(calls.length, after, 'no refetch inside the cooldown after a failure');
+  await v.verify(signToken(k1)); // the cached key still works
+});
+
+test('when refreshing stale keys fails, the cached keys keep working', async () => {
+  let now = NOW_MS;
+  let fail = false;
+  const entra = fakeEntra([k1]);
+  const v = createVerifier({ tenantId: TENANT, audiences: [CLIENT], requiredScope: 'brain.use', now: () => now,
+    fetch: async (url) => (fail ? new Response('down', { status: 503 }) : entra.fetch(url)) });
+  await v.verify(signToken(k1));
+  now += 25 * 60 * 60 * 1000;
+  fail = true;
+  await v.verify(signToken(k1, goodClaims({ exp: Math.floor(now / 1000) + 600 })));
+});
+
+test('a reply that is not JSON is reported without quoting it', async () => {
+  const v = createVerifier({ tenantId: TENANT, audiences: [CLIENT], requiredScope: 'brain.use', now: () => NOW_MS,
+    fetch: async () => new Response('<html>secret page</html>', { status: 200 }) });
+  await assert.rejects(v.verify(signToken(k1)), (e) => e.message === 'Microsoft Entra OpenID metadata response is not JSON');
 });
 
 test('group overage is refused with a clear message', () => {

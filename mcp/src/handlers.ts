@@ -18,7 +18,8 @@ export interface Config extends AccessConfig {
 
 export interface Ctx {
   /** isAgent: set by the host when the caller is an agent, not a person at a keyboard. */
-  user: { name: string; email: string; groups: string[]; isAgent?: boolean };
+  /** id: optional stable id from the sign-in (Entra object id), for the host's own records. */
+  user: { name: string; email: string; groups: string[]; isAgent?: boolean; id?: string };
   github: GithubCtx;
   config: Config;
   now: () => Date;

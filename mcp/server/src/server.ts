@@ -22,6 +22,7 @@ const verifier = createVerifier({
   tenantId: settings.tenantId,
   audiences: settings.audiences,
   requiredScope: settings.requiredScope,
+  allowedClientIds: settings.allowedClientIds,
   fetch: globalThis.fetch,
 });
 const mcp = createMcpNodeHandler(makeGetContext({ github, config }), {
@@ -43,6 +44,6 @@ try {
   process.exit(1);
 }
 
-createServer((req, res) => { void app(req, res); }).listen(settings.port, () => {
-  log(`company brain MCP server listening on port ${settings.port}; public address ${settings.publicUrl}/mcp`);
+createServer((req, res) => { void app(req, res); }).listen(settings.port, settings.host, () => {
+  log(`company brain MCP server listening on ${settings.host} port ${settings.port}; public address ${settings.publicUrl}/mcp`);
 });

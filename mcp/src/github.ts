@@ -8,6 +8,11 @@ export interface GithubCtx {
   mainRepo: string;
   inboxRepo: string;
   branch: string;
+  /**
+   * Optional second token, used only for the main repo (read-only Contents on it). When set,
+   * `token` needs only the inbox repo. Without it, `token` is used for both repos.
+   */
+  mainToken?: string;
 }
 
 export class GithubError extends Error {
@@ -21,11 +26,16 @@ export class GithubError extends Error {
 
 const enc = (path: string) => path.split('/').map(encodeURIComponent).join('/');
 
+/** The token for a request path: the main-repo token for the main repo, when one is set. */
+function tokenFor(g: GithubCtx, path: string): string {
+  return g.mainToken && path.startsWith(`/repos/${g.owner}/${g.mainRepo}/`) ? g.mainToken : g.token;
+}
+
 async function call(g: GithubCtx, method: string, path: string, opts: { body?: unknown; raw?: boolean } = {}): Promise<Response> {
   const res = await g.fetch(`https://api.github.com${path}`, {
     method,
     headers: {
-      Authorization: `Bearer ${g.token}`,
+      Authorization: `Bearer ${tokenFor(g, path)}`,
       Accept: opts.raw ? 'application/vnd.github.raw+json' : 'application/vnd.github+json',
       'X-GitHub-Api-Version': '2022-11-28',
       'User-Agent': 'team-brain-mcp',

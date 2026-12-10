@@ -111,7 +111,14 @@ test('loadSettings fills defaults and builds the audiences and full scope', () =
   assert.equal(s.fullScope, `api://${CLIENT}/brain.use`);
   assert.equal(s.publicUrl, 'https://brain-mcp.bluebird.example');
   assert.equal(s.port, 8080);
+  assert.equal(s.host, '0.0.0.0');
+  assert.deepEqual(s.allowedClientIds, []);
   assert.deepEqual(s.github, { token: 'gh-test-value', owner: 'bluebird', mainRepo: 'brain', inboxRepo: 'brain-inbox', branch: 'main' });
+  const two = loadSettings({ ...ENV, BRAIN_MAIN_GITHUB_TOKEN: 'gh-main-value', HOST: '127.0.0.1', ALLOWED_CLIENT_IDS: `${CLIENT}, ${TENANT}` });
+  assert.equal(two.github.mainToken, 'gh-main-value');
+  assert.equal(two.host, '127.0.0.1');
+  assert.deepEqual(two.allowedClientIds, [CLIENT, TENANT]);
+  assert.throws(() => loadSettings({ ...ENV, ALLOWED_CLIENT_IDS: 'not-a-guid' }), /ALLOWED_CLIENT_IDS/);
   assert.equal(loadSettings({ ...ENV, APP_ID_URI: 'api://brain.bluebird.example', REQUIRED_SCOPE: 'notes.read' }).fullScope, 'api://brain.bluebird.example/notes.read');
 });
 
@@ -156,7 +163,7 @@ test('getContext builds ctx from the checked token user (v2 and v1 SDK shapes)',
   const fake = fakeGithub();
   const config = { departments: [{ name: 'sales' }], access: {} };
   const getContext = makeGetContext({ github: fake.github, config: { get: async () => config }, now: () => new Date(NOW_MS) });
-  const user = { name: 'Dana Reyes', email: 'dana@bluebird.example', groups: ['g-sales'] };
+  const user = { name: 'Dana Reyes', email: 'dana@bluebird.example', groups: ['g-sales'], id: 'oid-1' };
   const v2 = await getContext({ http: { authInfo: { token: 't', extra: { user } } } });
   assert.deepEqual(v2.user, { ...user, isAgent: false });
   assert.equal(v2.config, config);
@@ -176,4 +183,14 @@ test('the server package pins exact SDK versions, starts with one command, and C
   assert.match(y, /  mcp-server:\n[\s\S]*run: npm ci\n        working-directory: mcp\/server\n      - run: npm test\n        working-directory: mcp\/server/);
   const envNames = readFileSync(new URL('../mcp/server/.env.example', import.meta.url), 'utf8').split('\n').filter((l) => /^[A-Z_]+=/.test(l));
   assert.ok(envNames.length >= 10 && envNames.every((l) => l.endsWith('=')), '.env.example has names only');
+});
+
+test('with a main-repo token, main repo reads use it and inbox writes use the inbox token', async () => {
+  const { getFileText, createFile } = await import('../mcp/src/github.ts');
+  const fake = fakeGithub({ files: { 'company/about.md': 'x' } });
+  const g = { ...fake.github, token: 'inbox-token', mainToken: 'main-token' };
+  await getFileText(g, g.mainRepo, 'company/about.md');
+  await createFile(g, g.inboxRepo, 'inbox/sales/a.md', 'y', 'm');
+  assert.equal(fake.calls[0].headers.Authorization, 'Bearer main-token');
+  assert.equal(fake.calls.at(-1).headers.Authorization, 'Bearer inbox-token');
 });

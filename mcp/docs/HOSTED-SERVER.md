@@ -31,8 +31,9 @@ In the Microsoft Entra admin center, open App registrations, then New registrati
 3. **Expose an API.** Next to Application ID URI choose Add, and keep the suggested
    `api://<client id>`. Then Add a scope:
    - Scope name: `brain.use` (this is `REQUIRED_SCOPE`; you may pick another name).
-   - Who can consent: Admins and users. (With "Admins only", an admin has to approve the
-     brain for the company the first time someone connects.)
+   - Who can consent: **Admins only** (recommended). An admin then approves the brain once
+     for the whole company the first time someone connects, so no other app can get people
+     to hand it brain access on their own.
    - Display name and description: "Use the company brain".
 4. **Make Entra send version 2 passes.** Open Manifest and set
    `"requestedAccessTokenVersion": 2` (in older manifests the field is
@@ -53,6 +54,11 @@ In the Microsoft Entra admin center, open App registrations, then New registrati
    connector settings; never into either repo.
 8. **Who may sign in.** In Enterprise applications, open `Company brain`, Properties, and set
    "Assignment required" to Yes, then add the people or groups who may use the brain.
+9. **Which apps may ask for it.** Back in Expose an API, under "Authorized client
+   applications", add the client id Claude uses (your own app's id if you gave Claude this
+   app's id and secret) and tick the `brain.use` scope. To be strict on the server side as
+   well, list the same ids in `ALLOWED_CLIENT_IDS` (part 3): the server then turns away a
+   pass made for any other app (checked against the pass's `azp` value).
 
 ### Many groups (group overage)
 
@@ -64,17 +70,25 @@ not matter, but an overage pass is still refused.
 
 ## 2. Make the GitHub token
 
-The server needs one fine-grained GitHub token. Make it the same way as the inbox token in
-the README ("Create the inbox token"), with these differences:
+Make two fine-grained GitHub tokens, the same way as the inbox token in the README ("Create
+the inbox token"). Two tokens are recommended because one fine-grained token gets the same
+permissions on every repo it can see:
 
-- Repository access: the main brain repo and the inbox repo.
-- Repository permissions: Contents "Read and write" (the server only writes to the inbox
-  repo; GitHub tokens cannot be read-only for one repo and read-write for another unless you
-  make two tokens, and this server uses one). Everything else "No access".
+- `BRAIN_GITHUB_TOKEN`: repository access the **inbox repo only**, Contents "Read and write".
+- `BRAIN_MAIN_GITHUB_TOKEN`: repository access the **main brain repo only**, Contents
+  "Read-only".
 
-This token is `BRAIN_GITHUB_TOKEN`. It lives only in your host's secret store (App Service
-settings, Container Apps secrets, or an env file on the server that only admins can read).
-Never put it in either repo, a chat, or a ticket.
+Everything else "No access" on both. The server only ever writes to the inbox repo; with two
+tokens, even a fault in the server could not change the main brain.
+
+You can also use just one token (`BRAIN_GITHUB_TOKEN` with access to both repos and Contents
+"Read and write"). That works, but that token could then write to the main repo too, so a
+stolen copy could change the brain directly instead of going through the inbox and the
+nightly checks.
+
+The tokens live only in your host's secret store (App Service settings, Container Apps
+secrets, or an env file on the server that only admins can read). Never put them in either
+repo, a chat, or a ticket.
 
 ## 3. Settings
 
@@ -87,8 +101,11 @@ The server reads these environment variables. `mcp/server/.env.example` lists th
 | `APP_ID_URI` | no | Application ID URI, default `api://<CLIENT_ID>` |
 | `REQUIRED_SCOPE` | no | The scope name, default `brain.use` |
 | `PUBLIC_URL` | yes | The https address people reach, with no path, for example `https://brain-mcp.bluebird.example` |
+| `HOST` | no | Address to listen on, default `0.0.0.0` (right for containers); `127.0.0.1` for a try-out |
 | `PORT` | no | Port inside the host, default 8080 |
-| `BRAIN_GITHUB_TOKEN` | yes | The token from part 2 (a secret) |
+| `ALLOWED_CLIENT_IDS` | no | Comma-separated client ids allowed to call (see part 1, step 9). Empty: any app your tenant lets in |
+| `BRAIN_GITHUB_TOKEN` | yes | Inbox repo token from part 2 (a secret) |
+| `BRAIN_MAIN_GITHUB_TOKEN` | no, recommended | Read-only main repo token from part 2 (a secret). Without it, `BRAIN_GITHUB_TOKEN` must also read the main repo |
 | `BRAIN_OWNER` | yes | The GitHub organization that owns both repos |
 | `BRAIN_MAIN_REPO` | yes | The main brain repo name |
 | `BRAIN_INBOX_REPO` | yes | The inbox repo name |
@@ -111,11 +128,11 @@ The connector address people add is `PUBLIC_URL` followed by `/mcp`, for example
 ```
 cd mcp/server
 npm install
-npm start
+HOST=127.0.0.1 npm start
 ```
 
-(with the settings from part 3 in the environment). The server answers at
-`http://localhost:8080`. `http://localhost:8080/healthz` should say `{"ok":true}`.
+(with the settings from part 3 in the environment; `HOST=127.0.0.1` keeps it reachable from
+this computer only). The server answers at `http://localhost:8080`. `http://localhost:8080/healthz` should say `{"ok":true}`.
 
 **With Docker** (build from the team-brain folder, because the server also uses `mcp/src`):
 
@@ -131,7 +148,7 @@ readable only by admins.
 
 - **Azure Container Apps**: push the image to your container registry, create a container
   app with external ingress on port 8080. Azure gives it an HTTPS address. Put
-  `BRAIN_GITHUB_TOKEN` in the app's secrets and the rest as environment variables.
+  `BRAIN_GITHUB_TOKEN` and `BRAIN_MAIN_GITHUB_TOKEN` in the app's secrets and the rest as environment variables.
 - **Azure App Service** (Web App for Containers): the same image, with the settings under
   Configuration. HTTPS is on by default; turn on "HTTPS only".
 - **Any server behind a TLS proxy** (Caddy, nginx, a load balancer): run the container or
@@ -184,7 +201,7 @@ Setting the Application ID URI to the connector address and `APP_ID_URI` to matc
 | No pass | 401, with a `WWW-Authenticate: Bearer resource_metadata="..."` header that points Claude to the sign-in details |
 | A pass that is forged, expired, for another app or another tenant | 401 `invalid_token`, saying which check failed |
 | A good pass without the brain scope | 403 `insufficient_scope` |
-| Group overage, or no email in the pass | 403 with a plain message |
+| Group overage, no email-style user name in the pass, or an app not in `ALLOWED_CLIENT_IDS` | 403 with a plain message |
 | A good pass | The MCP tools, as that person |
 
 ## Safety notes
@@ -194,7 +211,11 @@ Setting the Application ID URI to the connector address and `APP_ID_URI` to matc
 - Passes and the GitHub token are never written to the log. The log has one line per
   request: method, path and status.
 - Error messages say what failed, never what the pass contained.
-- The model cannot choose who it is: the user always comes from the pass.
+- The model cannot choose who it is: the user always comes from the pass. The email on a
+  fact is the pass's `preferred_username` (the sign-in name). The optional `email` claim is
+  never used, because a guest account can set it to any address. Guests sign in with their
+  own user name, which is what appears as the author. The pass's object id (`oid`) is kept
+  with the user as a stable id.
 - Callers signed in as an app (no person, no scope) are turned away. Agents that save facts
   on their own should use a person's sign-in or the Forms door.
 
