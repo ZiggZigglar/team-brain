@@ -344,10 +344,10 @@ test('digest (email): emailed to the admin, not posted to Teams', async () => {
 
 // ---- workflows: MAIL_* secrets reach only the steps that send mail
 
-test('workflows: the MAIL_* secrets are passed only to the notify, sweep and digest steps', () => {
+test('workflows: the MAIL_* secrets are passed only to the notify, sweep, digest and reply reader steps', () => {
   const wf = (f) => readFileSync(new URL(`../template/.github/workflows/${f}`, import.meta.url), 'utf8');
   const stepsOf = (text) => text.split(/^ {6}- name: /m).slice(1);
-  const expected = { 'nightly-editor.yml': /tools\/notify\.mjs/, 'sweep.yml': /tools\/sweep\.mjs/, 'digest.yml': /tools\/digest\.mjs --mark/, 'approval.yml': null, 'sharepoint.yml': null };
+  const expected = { 'nightly-editor.yml': /tools\/notify\.mjs/, 'sweep.yml': /tools\/sweep\.mjs/, 'digest.yml': /tools\/digest\.mjs --mark/, 'mail-approvals.yml': /tools\/mail-approvals\.mjs/, 'approval.yml': null, 'sharepoint.yml': null };
   for (const [file, sender] of Object.entries(expected)) {
     const withMail = stepsOf(wf(file)).filter((s) => /secrets\.MAIL_/.test(s));
     if (!sender) { assert.equal(withMail.length, 0, `${file} gets no mail secret`); continue; }

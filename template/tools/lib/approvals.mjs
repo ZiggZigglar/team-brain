@@ -178,3 +178,28 @@ export function labelActor(root, env, n, label) {
   const hit = events.filter((e) => e.event === 'labeled' && e.label?.name === label).at(-1);
   return hit?.actor?.login ? { login: hit.actor.login, at: hit.created_at ?? null } : null;
 }
+
+// ---- the email reply path (tools/mail-approvals.mjs)
+//
+// approval.mjs and revert.mjs normally check the GitHub login that added the label (authorize()).
+// In email mode the champion answers by email instead, and tools/mail-approvals.mjs has already
+// checked the reply (code, From and Sender, sender checks, still the department's champion). It
+// passes a trust object made by emailTrust(); the handlers then skip the login check for that
+// call only. The object is recognised by a Symbol, which no JSON, CLI flag or label event can
+// produce, and the handlers check again that the champion is the issue's department champion.
+const EMAIL_TRUST = Symbol('team-brain email reply');
+
+/** A trust object for one checked email reply (only tools/mail-approvals.mjs makes these). */
+export const emailTrust = (champion) => Object.freeze({ [EMAIL_TRUST]: true, champion: Object.freeze({ name: String(champion?.name ?? ''), email: String(champion?.email ?? '') }) });
+
+/**
+ * The champion for an email-trusted call, or null. Valid only when `trust` was made by
+ * emailTrust() and its address is (case-insensitive) the configured champion of `department`.
+ */
+export function emailChampion(settings, department, trust) {
+  if (!trust || typeof trust !== 'object' || trust[EMAIL_TRUST] !== true) return null;
+  const c = settings.departments.find((d) => d?.name === department)?.champion;
+  const want = typeof c?.email === 'string' ? c.email.toLowerCase() : '';
+  if (!want || trust.champion.email.toLowerCase() !== want) return null;
+  return { name: typeof c.name === 'string' && c.name.trim() ? oneLine(c.name) : want, email: want };
+}

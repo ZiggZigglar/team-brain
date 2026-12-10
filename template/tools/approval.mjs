@@ -8,7 +8,9 @@
 //   rejected: delete the branch, close the issue as not planned, log it.
 //
 // Safety: only the approval service account (config approvals.serviceAccount) and listed
-// admins count. The issue body is checked against the real branch, so editing the body
+// admins count. The one other way in is an email reply checked by tools/mail-approvals.mjs,
+// which calls handleApproval in-process with a `trust` object (lib/approvals.mjs emailTrust);
+// no CLI flag or label event can supply one. The issue body is checked against the real branch, so editing the body
 // cannot point the tool at another branch, path or line.
 //
 // Usage: node approval.mjs --issue N --label approved|rejected --sender LOGIN [--push]
@@ -28,7 +30,7 @@ import { git } from './lib/git.mjs';
 import { formatNote } from './lib/notes.mjs';
 import {
   viewIssue, editLabels, comment, closeIssue, ensureLabels, marker, authorize, refusalText, actorName,
-  logLine, appendLog, isoNoMs, BRANCH_RE, WINDOW_LABEL, retry,
+  logLine, appendLog, isoNoMs, BRANCH_RE, WINDOW_LABEL, retry, emailChampion,
 } from './lib/approvals.mjs';
 
 const CHANGE_TYPES = new Set(['add', 'supersede', 'stale']);
@@ -89,20 +91,28 @@ function newNoteText(m, today) {
 /**
  * @param {string} root company repo checkout on the default branch
  * @param {{ issue: number, label: string, sender: string, push?: boolean, remote?: string, env?: object,
- *   now?: Date, today?: string, guard?: Function }} o
+ *   now?: Date, today?: string, guard?: Function, trust?: object }} o
+ *   `trust`: only tools/mail-approvals.mjs passes it (an emailTrust() object for a checked email
+ *   reply from the department champion); it replaces the login check for this call.
  * @returns {{ status: string, ... }} one of applied, rejected, skipped, guard-failed,
  *   not-configured, untrusted-actor, not-pending, ignored-closed, bad-issue, push-failed
  */
-export function handleApproval(root, { issue: n, label, sender, push = false, remote = 'origin', env, now = new Date(), today, guard } = {}) {
+export function handleApproval(root, { issue: n, label, sender, push = false, remote = 'origin', env, now = new Date(), today, guard, trust } = {}) {
   const settings = loadSettings(root);
   today ??= resolveToday(undefined, settings.timezone, now);
   const issue = viewIssue(root, env, n);
 
-  const auth = authorize(settings, sender);
-  if (!auth.ok) {
-    comment(root, env, n, refusalText(auth, sender));
-    if (auth.reason === 'not-allowed') editLabels(root, env, issue, { remove: [label] });
-    return { status: auth.reason === 'no-service-account' ? 'not-configured' : 'untrusted-actor' };
+  let champ = null;
+  if (trust !== undefined) {
+    champ = emailChampion(settings, parseIssueBody(issue.body)?.department, trust);
+    if (!champ) return { status: 'untrusted-actor' };
+  } else {
+    const auth = authorize(settings, sender);
+    if (!auth.ok) {
+      comment(root, env, n, refusalText(auth, sender));
+      if (auth.reason === 'not-allowed') editLabels(root, env, issue, { remove: [label] });
+      return { status: auth.reason === 'no-service-account' ? 'not-configured' : 'untrusted-actor' };
+    }
   }
   if (!issue.open) return { status: 'ignored-closed' };
   if (!issue.labels.includes('pending-approval')) return { status: 'not-pending' };
@@ -125,7 +135,7 @@ export function handleApproval(root, { issue: n, label, sender, push = false, re
     editLabels(root, env, issue, { remove: [label] });
     return { status: 'bad-issue' };
   }
-  const by = actorName(settings, m.department, sender);
+  const by = champ ? `${champ.name} (email)` : actorName(settings, m.department, sender);
   const logIt = (verb) => logLine({ date: today, issue: n, verb, by, note: m.note });
   ensureLabels(root, env, [WINDOW_LABEL]);
 

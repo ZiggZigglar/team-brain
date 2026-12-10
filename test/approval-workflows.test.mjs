@@ -14,7 +14,7 @@ const read = (f) => readFileSync(join(T, '.github/workflows', f), 'utf8');
 /** The text of every `run: |` block. */
 const runBlocks = (text) => [...text.matchAll(/^ {8}run: \|\n((?: {10}.*\n|\n)+)/gm)].map((m) => m[1]);
 
-for (const file of ['approval.yml', 'sweep.yml']) {
+for (const file of ['approval.yml', 'sweep.yml', 'mail-approvals.yml']) {
   test(`${file}: simple YAML, safe checkout, no event values pasted into scripts`, () => {
     const text = read(file);
     assert.ok(!text.includes('\t'));

@@ -23,12 +23,52 @@ Every email a champion can answer has a one-time code in its subject, like
 one email only. GitHub keeps only a fingerprint (a SHA-256 hash) of it on the issue, never the
 code itself. A reply counts only when all of these hold:
 
-- it comes from the champion of that issue's department (the exact address in the config);
-- its subject still carries the code (so keep the subject as it is when replying);
-- the receiving mail server did not mark it as failing its sender checks (SPF, DKIM or DMARC);
+- it comes from the champion of that issue's department: both the From and the Sender address
+  must be the exact address the email went to, and that address must still be the department's
+  champion in the config;
+- its subject still carries the code (so keep the subject as it is when replying), and the code
+  belongs to that issue and was not used before (each code works once);
+- the receiving mail server did not mark it as failing its sender checks (an
+  `Authentication-Results` header with spf=fail, dkim=fail or dmarc=fail);
+- the first word of the reply, above the quoted email, is APPROVE or REJECT (for a request or a
+  reminder) or UNDO (for an FYI notice). Letter case does not matter;
 - the change is still waiting (or, for UNDO, still inside the undo window).
 
-A workflow reads the shared mailbox every 15 minutes to pick up replies.
+## How replies are read
+
+The "Email replies" workflow (`.github/workflows/mail-approvals.yml`) reads the shared mailbox
+every 15 minutes (and when you run it by hand from the Actions tab). In Teams mode it does
+nothing. Each run:
+
+1. Takes the unread messages in the Inbox, oldest first, at most 50.
+2. Checks each one as above. A reply that passes is recorded on the issue (the code is marked
+   used) and then acted on exactly like an approval or undo from Teams. The approval log names
+   the champion with "(email)", for example `#12 approved by Ana Lee (email)`.
+3. Marks every message read and moves it to a mail folder called **team-brain processed**
+   (created the first time), whether it was used or not. Nothing is deleted, so an admin can
+   look at any message later.
+
+When a reply is not used, the champion gets a short email saying why (for example "the first
+word was not APPROVE or REJECT" or "this code has expired, a new email will come"). That email
+never quotes the reply. Messages from anyone who is not a configured champion, and messages
+that failed the sender checks, get no answer at all, so the mailbox never sends mail to
+strangers or to forged addresses.
+
+If a code's email could not be delivered properly, the code is marked dead on the issue, and a
+reply carrying it is refused; the next reminder brings a fresh code.
+
+Details that depend on Microsoft Graph and could not be tested against a real tenant (verify):
+
+- The unread list uses `$filter=receivedDateTime ge 1900-01-01T00:00:00Z and isRead eq false`
+  with `$orderby=receivedDateTime asc`, because Graph asks that a property used in `$orderby`
+  also appears first in `$filter`.
+- It asks for plain text bodies with the header `Prefer: outlook.body-content-type="text"`
+  (HTML bodies are also handled).
+- The processed folder is looked up with `GET /users/{mailbox}/mailFolders?$filter=displayName eq
+  'team-brain processed'` and created with `POST /users/{mailbox}/mailFolders`; that list holds
+  the folders at the top of the mailbox, next to the Inbox.
+- Mail sent inside your own tenant may carry no `Authentication-Results` header at all; such a
+  message is not refused for that reason (the other checks still apply).
 
 ## What you need
 

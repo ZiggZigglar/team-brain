@@ -1,0 +1,61 @@
+# team-brain email replies. In email mode (config notices.channel "email") champions answer by
+# replying to the team-brain emails: APPROVE or REJECT for an approval request or reminder, UNDO
+# for an FYI notice. This workflow reads the shared mailbox every 15 minutes and acts on the
+# replies that pass every check (see tools/mail-approvals.mjs and docs/EMAIL.md). In Teams mode
+# it does nothing and finishes green.
+#
+# Only the "Read replies" step gets the MAIL_* secrets. The GitHub token is handed to git as an
+# Authorization header through GIT_CONFIG_* (never written to .git/config or a URL). Changes it
+# makes with GITHUB_TOKEN start no other workflow, and nothing depends on that.
+#
+# Branch protection on the default branch must let `github-actions[bot]` push, or approved
+# changes cannot land (the same as the Approvals workflow).
+name: Email replies
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+# Its own group: one mailbox reader at a time, never in the approval or sweep queue.
+concurrency:
+  group: team-brain-mail-approvals
+  cancel-in-progress: false
+
+jobs:
+  replies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the default branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Git identity for the approval commits
+        run: |
+          git config --global user.name "team-brain approvals"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Read replies
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MAIL_TENANT_ID: ${{ secrets.MAIL_TENANT_ID }}
+          MAIL_CLIENT_ID: ${{ secrets.MAIL_CLIENT_ID }}
+          MAIL_CLIENT_SECRET: ${{ secrets.MAIL_CLIENT_SECRET }}
+        run: |
+          header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$header"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="$header"
+          node tools/mail-approvals.mjs --push

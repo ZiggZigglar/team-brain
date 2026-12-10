@@ -1,9 +1,16 @@
 // An in-memory fake of the few Microsoft Graph and Entra calls the SharePoint publisher and the
-// mail sender (POST /users/{mailbox}/sendMail, kind 'sendmail') make.
+// mail sender (POST /users/{mailbox}/sendMail, kind 'sendmail') make, plus the reply reader's
+// mailbox calls: list unread Inbox messages ('messages-list'), mark read ('message-read'), move
+// ('message-move'), find and create mail folders ('mailfolders-list', 'mailfolder-create').
+// Seed messages with `messages` ({ id, subject, from, sender, body, internetMessageHeaders,
+// receivedDateTime, isRead }); `inbox` holds them, `moved` maps folder id to moved messages.
 // Records every call. Never touches the network. Failures can be queued per call kind.
 const GRAPH = 'https://graph.microsoft.com/v1.0';
 
-export function createFakeGraph({ drive = 'drive-1', tenant = 'tenant-1', mailbox = 'brain@bluebird.example', failures = {} } = {}) {
+export function createFakeGraph({ drive = 'drive-1', tenant = 'tenant-1', mailbox = 'brain@bluebird.example', failures = {}, messages = [], mailFolders = [] } = {}) {
+  const inbox = messages.map((m) => ({ isRead: false, ...m }));
+  const mailFolderList = mailFolders.map((f) => ({ ...f }));
+  const moved = new Map(); // folder id -> messages
   const calls = [];
   const sent = []; // { mailbox, to, subject, contentType, content, saveToSentItems }
   const folders = new Map(); // path -> { id, permissions: [] }
@@ -36,6 +43,51 @@ export function createFakeGraph({ drive = 'drive-1', tenant = 'tenant-1', mailbo
         subject: b.message.subject, contentType: b.message.body.contentType, content: b.message.body.content, saveToSentItems: b.saveToSentItems,
       });
       return new Response(null, { status: 202 });
+    }
+    const mb = /^https:\/\/graph\.microsoft\.com\/v1\.0\/users\/([^/?]+)\/(.*)$/.exec(u);
+    if (mb) {
+      if (init.headers?.Authorization !== 'Bearer fake-access-token') return json(401, { error: { code: 'InvalidAuthenticationToken', message: 'no token' } });
+      if (decodeURIComponent(mb[1]) !== mailbox) return json(403, { error: { code: 'ErrorAccessDenied', message: 'secret-looking message text' } });
+      const [path, query = ''] = mb[2].split('?');
+      const q = new URLSearchParams(query);
+      let x;
+      if (method === 'GET' && path === 'mailFolders/inbox/messages') {
+        const f = fail('messages-list'); if (f) return failed(f);
+        call.query = Object.fromEntries(q);
+        const top = Number(q.get('$top')) || 10;
+        const unread = inbox.filter((m) => !m.isRead).sort((a, b) => (a.receivedDateTime < b.receivedDateTime ? -1 : 1));
+        return json(200, { value: unread.slice(0, top).map((m) => ({ ...m })) });
+      }
+      if (method === 'GET' && path === 'mailFolders') {
+        const f = fail('mailfolders-list'); if (f) return failed(f);
+        const want = /^displayName eq '(.*)'$/.exec(q.get('$filter') ?? '')?.[1];
+        return json(200, { value: mailFolderList.filter((d) => want === undefined || d.displayName === want) });
+      }
+      if (method === 'POST' && path === 'mailFolders') {
+        const f = fail('mailfolder-create'); if (f) return failed(f);
+        const b = JSON.parse(init.body);
+        if (mailFolderList.some((d) => d.displayName === b.displayName)) return json(409, { error: { code: 'ErrorFolderExists', message: 'exists' } });
+        const made = { id: `folder-${nextId++}`, displayName: b.displayName };
+        mailFolderList.push(made);
+        return json(201, made);
+      }
+      if ((x = /^messages\/([^/]+)$/.exec(path)) && method === 'PATCH') {
+        const f = fail('message-read'); if (f) return failed(f);
+        const m = inbox.find((y) => y.id === decodeURIComponent(x[1]));
+        if (!m) return json(404, { error: { code: 'ErrorItemNotFound', message: 'x' } });
+        Object.assign(m, JSON.parse(init.body));
+        return json(200, { id: m.id, isRead: m.isRead });
+      }
+      if ((x = /^messages\/([^/]+)\/move$/.exec(path)) && method === 'POST') {
+        const f = fail('message-move'); if (f) return failed(f);
+        const i = inbox.findIndex((y) => y.id === decodeURIComponent(x[1]));
+        const dest = JSON.parse(init.body).destinationId;
+        if (i === -1 || !mailFolderList.some((d) => d.id === dest)) return json(404, { error: { code: 'ErrorItemNotFound', message: 'x' } });
+        const [m] = inbox.splice(i, 1);
+        if (!moved.has(dest)) moved.set(dest, []);
+        moved.get(dest).push(m);
+        return json(201, { ...m, id: `moved-${m.id}` });
+      }
     }
     if (!u.startsWith(`${GRAPH}/drives/${drive}/`)) return json(404, { error: { code: 'itemNotFound', message: 'wrong drive' } });
     if (init.headers?.Authorization !== 'Bearer fake-access-token') return json(401, { error: { code: 'InvalidAuthenticationToken', message: 'no token' } });
@@ -110,7 +162,7 @@ export function createFakeGraph({ drive = 'drive-1', tenant = 'tenant-1', mailbo
   };
   const seedFile = (path) => files.set(path, { body: 'old', contentType: 'text/html', id: `item-${nextId++}` });
   return {
-    fetch, calls, folders, files, sent, seedFolder, seedFile,
+    fetch, calls, folders, files, sent, seedFolder, seedFile, inbox, mailFolders: mailFolderList, moved,
     kinds: () => calls.map((c) => c.kind),
     permissionsOf: (path) => (folders.get(path)?.permissions ?? []).filter((p) => p.grantedToV2?.group).map((p) => ({ group: p.grantedToV2.group.id, roles: p.roles })),
     bodies: (re) => calls.filter((c) => re.test(c.url)).map((c) => (c.body ? JSON.parse(c.body) : null)),

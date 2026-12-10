@@ -36,7 +36,7 @@ import { git } from './lib/git.mjs';
 import { commitLog } from './approval.mjs';
 import {
   viewIssue, editLabels, comment, closeIssue, marker, readMarkers, authorize, refusalText, actorName,
-  logLine, isoNoMs, BRANCH_RE, SHA_RE, WINDOW_LABEL, retry,
+  logLine, isoNoMs, BRANCH_RE, SHA_RE, WINDOW_LABEL, retry, emailChampion,
 } from './lib/approvals.mjs';
 
 const DAY = 86400000;
@@ -112,20 +112,29 @@ export function undoChange(content, m, today) {
 }
 
 /**
+ * `trust`: only tools/mail-approvals.mjs passes it (an emailTrust() object for a checked UNDO
+ * reply from the department champion); it replaces the login check for this call. No CLI flag
+ * or label event can supply one.
  * @returns {{ status: string, sha?: string }} undone, already-undone, untrusted-actor,
  *   not-configured, no-window, window-closed, bad-issue, revert-conflict, guard-failed, push-failed
  */
-export function handleUndo(root, { issue: n, sender, push = false, remote = 'origin', env, now = new Date(), today, guard } = {}) {
+export function handleUndo(root, { issue: n, sender, push = false, remote = 'origin', env, now = new Date(), today, guard, trust } = {}) {
   const settings = loadSettings(root);
   today ??= resolveToday(undefined, settings.timezone, now);
   const issue = viewIssue(root, env, n);
   const bot = settings.approvals.botLogin;
 
-  const auth = authorize(settings, sender);
-  if (!auth.ok) {
-    comment(root, env, n, refusalText(auth, sender));
-    if (auth.reason === 'not-allowed') editLabels(root, env, issue, { remove: ['undo'] });
-    return { status: auth.reason === 'no-service-account' ? 'not-configured' : 'untrusted-actor' };
+  let champ = null;
+  if (trust !== undefined) {
+    champ = emailChampion(settings, parseIssueBody(issue.body)?.department, trust);
+    if (!champ) return { status: 'untrusted-actor' };
+  } else {
+    const auth = authorize(settings, sender);
+    if (!auth.ok) {
+      comment(root, env, n, refusalText(auth, sender));
+      if (auth.reason === 'not-allowed') editLabels(root, env, issue, { remove: ['undo'] });
+      return { status: auth.reason === 'no-service-account' ? 'not-configured' : 'untrusted-actor' };
+    }
   }
   if (readMarkers(issue.comments, 'reverted', bot).length) {
     editLabels(root, env, issue, { remove: ['undo', WINDOW_LABEL] });
@@ -158,7 +167,7 @@ export function handleUndo(root, { issue: n, sender, push = false, remote = 'ori
 
   const found = findCommit(root, env, issue, m, applied);
   if (found.error) return bad(found.error);
-  const by = actorName(settings, m.department, sender);
+  const by = champ ? `${champ.name} (email)` : actorName(settings, m.department, sender);
   const G = (args) => git(root, args, env);
   // The one line allowed to leave the note: the line this change added (none for stale).
   const undoneLine = m.type === 'stale' ? null : parseLine(m.line);
