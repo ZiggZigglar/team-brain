@@ -111,7 +111,8 @@ note. Only the approval service account and listed admins can add those labels. 
 email instead, and the "Email replies" workflow does the same work.
 
 Everything else merges on its own and the champion gets an FYI. The issue carries `fyi` and
-`undo-window`. For 7 days the champion can add `undo`, and the revert workflow undoes that
+`undo-window`. For 7 days the champion can add `undo` (in email mode: reply UNDO to the FYI email; a change
+approved after waiting gets such an email from the daily sweep), and the revert workflow undoes that
 one change: an added line is removed, a replaced line comes back unstruck, a stale marker is
 dropped. Later changes to the same note stay. No answer after 7 days means Keep.
 
@@ -132,7 +133,7 @@ per department, with folder permissions from the same map. It is a read-only cop
 | --- | --- | --- |
 | Nightly editor | 2 AM company time (3 AM if late) | Steps 1 to 9 above |
 | Approvals | on a label | Approve, reject or undo a change |
-| Sweep | daily | Ends undo windows, marks 28-day timeouts, re-runs dropped labels |
+| Sweep | daily | Ends undo windows, marks 28-day timeouts, re-runs dropped labels; in email mode also sends reminders and undo emails |
 | Email replies | every 15 minutes, email mode only | Reads champions' APPROVE, REJECT and UNDO replies from the shared mailbox ([EMAIL.md](EMAIL.md)) |
 | Weekly digest | Monday 8 AM (9 AM if late), once a week | A Teams card for the admin; it commits a small marker, `.editor/digests/<day>.json` |
 | SharePoint publish | 3 AM, only if enabled | HTML copy of the active notes |

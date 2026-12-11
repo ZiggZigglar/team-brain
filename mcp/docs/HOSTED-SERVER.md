@@ -54,10 +54,14 @@ In the Microsoft Entra admin center, open App registrations, then New registrati
    connector settings; never into either repo.
 8. **Who may sign in.** In Enterprise applications, open `Company brain`, Properties, and set
    "Assignment required" to Yes, then add the people or groups who may use the brain.
-9. **Which apps may ask for it.** Back in Expose an API, under "Authorized client
+9. **Pre-approve Claude's app.** Back in Expose an API, under "Authorized client
    applications", add the client id Claude uses (your own app's id if you gave Claude this
-   app's id and secret) and tick the `brain.use` scope. To be strict on the server side as
-   well, list the same ids in `ALLOWED_CLIENT_IDS` (part 3): the server then turns away a
+   app's id and secret) and tick the `brain.use` scope. This only skips the consent prompt
+   for that app. It does **not** block other apps: any app can still ask for `brain.use`.
+   Three settings are what really limit access: "Who can consent: Admins only" on the scope
+   (step 3 above), so no user can let a new app in by themselves;
+   "Assignment required" with only the right people or groups assigned (step 8); and
+   `ALLOWED_CLIENT_IDS` (part 3), where you list the same client ids so the server turns away a
    pass made for any other app (checked against the pass's `azp` value).
 
 ### Many groups (group overage)

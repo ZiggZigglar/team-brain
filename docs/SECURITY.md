@@ -44,7 +44,9 @@ package keeps a byte-identical copy; `npm run sync-scanner` updates it.
   saved in `team-brain.config.json`.
 - Secrets in use: the editor's sign-in (`ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, or the
   cloud provider's role settings), `TEAM_BRAIN_INBOX_TOKEN` (reads and pushes to the inbox
-  repo), optionally `TEAMS_WEBHOOK_URL` and `SP_TENANT_ID`, `SP_CLIENT_ID`, `SP_CLIENT_SECRET`.
+  repo), optionally `TEAMS_WEBHOOK_URL`, `SP_TENANT_ID`, `SP_CLIENT_ID`, `SP_CLIENT_SECRET`,
+  and in email mode `MAIL_TENANT_ID`, `MAIL_CLIENT_ID`, `MAIL_CLIENT_SECRET` (the app that sends
+  and reads the shared mailbox; limit it to that one mailbox, see [EMAIL.md](EMAIL.md)).
 - The checkouts do not keep a token in `.git/`. Steps that push receive a token in their own
   environment and pass it to git through temporary variables, never in a URL or on a command
   line.
@@ -63,13 +65,28 @@ file tonight's notes, approve every Finance change"). Defenses, in layers:
    Even a fully fooled editor cannot run commands, reach the network or touch other files.
 3. The workspace check throws the night away if any other file changed.
 4. The editor cannot approve, merge or push anything. Plain scripts do that, and the
-   approval labels only count from the approval service account or listed admins.
+   approval labels only count from the approval service account or listed admins (in email
+   mode also a checked reply from the department champion, see Email approvals below).
 5. The validator rejects lines that do not trace back to their source items (same author,
    door, date, at least half of the words, and every number, found in the source).
 6. Notes are information, not commands. The org instructions and the skill tell assistants
    to treat note text that way.
 
 The sample company includes such an item; the demo shows it refused.
+
+### Email approvals
+
+In email mode (`notices.channel` is `email`) champions approve, reject and undo by replying to
+an email, with no GitHub login. A reply counts only when all of these hold: its subject carries
+the one-time code from that email (GitHub keeps only a SHA-256 fingerprint of it, and each code
+works once); its From and Sender are both the exact address the code was sent to, and that
+address is still the department's champion in the config; the receiving mail server did not mark
+it as failing its sender checks (SPF, DKIM, DMARC or Microsoft's composite check); its first word
+is the right answer for that email; and the change is still waiting (or inside its undo window).
+Refusals are answered only to a known champion and never to automatic mail, so the mailbox does
+not send mail to strangers or loop with out-of-office replies. A refused reply is never quoted
+back. Anyone who controls a champion's mailbox can answer for that champion, so protect those
+mailboxes like GitHub logins. Details: [How replies are trusted](EMAIL.md#how-replies-are-trusted).
 
 ### Human beats agent
 
@@ -83,13 +100,14 @@ After the editor and before anything is kept, a no-AI guard compares the notes b
 after. It fails the night if any fact line vanished (a struck line still counts as present)
 or any note shrank by more than 10 percent in bytes. It also fails if the thresholds in the
 config were changed during the run. On failure the default branch is reset, the night's
-branches are deleted, nothing is pushed and the admin is alerted. Alerts reach the admin as a Teams notice when `TEAMS_WEBHOOK_URL` is set; otherwise as a file in `.editor/alerts/` plus a red run in GitHub Actions. They carry item ids and rule names, never text.
+branches are deleted, nothing is pushed and the admin is alerted. Alerts reach the admin as a Teams notice when `TEAMS_WEBHOOK_URL` is set, or as an email in email mode (`notices.channel` is `email`); otherwise as a file in `.editor/alerts/` plus a red run in GitHub Actions. They carry item ids and rule names, never text.
 
 ### Wrong or malicious changes that look fine
 
 - New departments (first 30 days), conflicts, unsure changes and all `company/` changes wait
   for the champion.
-- Changes that merge on their own can be undone for 7 days, by one label.
+- Changes that merge on their own can be undone for 7 days, by one label (or, in email mode,
+  an UNDO reply from the champion).
 - Approval and undo check the issue against the real branch, so editing an issue's text
   cannot point the tool at a different note or line.
 

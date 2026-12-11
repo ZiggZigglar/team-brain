@@ -54,7 +54,8 @@ notices step warns when email mode is on but the variable is not `true`. Each ru
    error. Messages from an address that is not any department's champion are filed right away.
 
 When a reply is not used, the champion gets a short email saying why (for example "the first
-word was not APPROVE or REJECT" or "this code has expired, a new email will come"). That email
+word was not APPROVE or REJECT" or "this code has expired"; the email then says how a fresh
+code comes, which depends on the kind of email, see below). That email
 never quotes the reply. These get no answer at all: messages from anyone who is not a
 configured champion, messages that failed the sender checks, messages with no team-brain code in
 the subject, and automatic messages (out-of-office replies, mailing lists, server rules: an
@@ -76,7 +77,19 @@ there. If the cost matters, you can make the schedule slower in
 setup puts the file back when you rerun it, so note the change.
 
 If a code's email could not be delivered properly, the code is marked dead on the issue, and a
-reply carrying it is refused; the next reminder brings a fresh code.
+reply carrying it is refused. How a fresh code comes depends on the email:
+
+- An approval request or reminder: the next reminder brings a fresh code (reminders come a few
+  days apart while the change waits; they stop once it has timed out, and the admin can still
+  approve it on GitHub).
+- An FYI notice (reply UNDO): the daily sweep sends a new undo email with a fresh code, as long
+  as the undo window is open.
+
+The daily sweep also sends an undo email for a change that was approved after waiting (for
+example by an APPROVE reply), so every merged change can be undone by email within its window.
+It sends one only when the issue has no live FYI code yet, so the nightly notice and the sweep
+never both email the same change. Reminder emails, like approval requests, link to the issue
+on GitHub.
 
 Details that depend on Microsoft Graph and could not be tested against a real tenant (verify):
 
