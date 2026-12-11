@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Daily sweep (run by .github/workflows/sweep.yml). No AI. Four jobs:
+// Daily sweep (run by .github/workflows/sweep.yml). No AI. Five jobs:
 //
 //   0. Re-run labels that never got processed (a dropped or failed workflow run). Labels younger
 //      than 60 minutes are left to the live run. A failure on one issue is reported (issue
@@ -25,6 +25,13 @@
 //      only after the email went out, so a failed email is tried again on the next run.
 //      A `nudge-due` label left over from Teams mode is removed.
 //
+//   4. Undo emails (email mode only, in sweep()): every issue with the `undo-window` label whose
+//      window has not ended, that was not undone and has no live `email-fyi` code, gets the same
+//      FYI email notify sends (reply UNDO), with a fresh code. This covers an FYI whose email
+//      failed (its code is dead) and a change approved after waiting, which notify never emails.
+//      The live-code check means notify and the sweep never both send for one issue: whichever
+//      runs first records the code, and the other skips the issue.
+//
 // Safe to run twice: kept issues lose the label once, timed-out issues are skipped, and a
 // nudged issue is not nudged again until nudgeEveryDays have passed. Both nudge checks allow 12
 // hours of slack, so a daily run that starts a little early still counts the day.
@@ -38,7 +45,7 @@ import { publish } from './lib/publish.mjs';
 import { git } from './lib/git.mjs';
 import { commitLog, handleApproval } from './approval.mjs';
 import { handleUndo } from './revert.mjs';
-import { createMailer, mailCreds, mailProblem, nudgeEmail, sendCodedEmail, safeMessage } from './lib/mail.mjs';
+import { createMailer, mailCreds, mailProblem, nudgeEmail, fyiEmail, sentCodes, sendCodedEmail, safeMessage } from './lib/mail.mjs';
 import {
   viewIssue, listIssues, editLabels, comment, closeIssue, ensureLabels, marker, readMarkers, actorName, logLine, logPath, isoNoMs, labelActor,
   WINDOW_LABEL, TIMED_OUT_LABEL, NUDGE_LABEL,
@@ -153,7 +160,7 @@ export function runSweep(root, { push = false, remote = 'origin', env, now = new
       // Label first: a failure between the two leaves a reminder without a marker (one extra
       // nudge at worst), never a marker without a reminder.
       editLabels(root, env, issue, { add: [NUDGE_LABEL] });
-      comment(root, env, issue.number, `${marker('nudge', { at: isoNoMs(now), count: (last?.count ?? 0) + 1 })}\nReminder sent to the champion: waiting ${days} days.`);
+      comment(root, env, issue.number, `${marker('nudge', { at: isoNoMs(now), count: (last?.count ?? 0) + 1 })}\nReminder due (label nudge-due): waiting ${days} days.`);
       nudged.push({ issue: issue.number, department: m?.department ?? '', days });
     } catch (e) {
       onError({ issue: issue.number, label: NUDGE_LABEL, error: e?.constructor?.name ?? 'Error' });
@@ -162,11 +169,17 @@ export function runSweep(root, { push = false, remote = 'origin', env, now = new
   return { kept, timedOut, reprocessed, nudged };
 }
 
+/** The issue's GitHub address from a repo address or GITHUB_SERVER_URL and GITHUB_REPOSITORY, or ''. */
+function issueLink(env, n, repoUrl) {
+  const base = (repoUrl ?? (env?.GITHUB_SERVER_URL && env?.GITHUB_REPOSITORY ? `${env.GITHUB_SERVER_URL}/${env.GITHUB_REPOSITORY}` : '')).replace(/\/+$/, '');
+  return base ? `${base}/issues/${n}` : '';
+}
+
 /**
  * Email mode: send the reminders runSweep found, then record each with its nudge block.
  * Returns the issue numbers emailed. A failure on one issue is reported and the rest go on.
  */
-export async function emailNudges(root, nudged, { env = process.env, now = new Date(), fetch, sleep, settings = loadSettings(root), onError = (e) => process.stderr.write(`sweep: could not email the reminder for issue #${e.issue}: ${e.error}\n`), log = (l) => process.stdout.write(`${l}\n`) } = {}) {
+export async function emailNudges(root, nudged, { env = process.env, now = new Date(), fetch, sleep, repoUrl, settings = loadSettings(root), onError = (e) => process.stderr.write(`sweep: could not email the reminder for issue #${e.issue}: ${e.error}\n`), log = (l) => process.stdout.write(`${l}\n`) } = {}) {
   if (!nudged.length) return [];
   const problem = mailProblem(settings, env, 'no reminder');
   if (problem) { log(problem); return []; }
@@ -178,7 +191,7 @@ export async function emailNudges(root, nudged, { env = process.env, now = new D
       const meta = parseIssueBody(issue.body);
       const champion = settings.departments.find((d) => d?.name === meta?.department)?.champion;
       if (!meta || typeof champion?.email !== 'string') { onError({ issue: n.issue, error: 'no champion email for the department' }); continue; }
-      const data = { issue: n.issue, department: meta.department, type: meta.type, note: meta.note, line: meta.line, target: meta.target, champion: champion.name, days: n.days };
+      const data = { issue: n.issue, department: meta.department, type: meta.type, note: meta.note, line: meta.line, target: meta.target, champion: champion.name, days: n.days, issueUrl: issueLink(env, n.issue, repoUrl) };
       await sendCodedEmail({ root, env, issue: n.issue, kind: 'nudge', to: champion.email, build: (code) => nudgeEmail({ ...data, code }), mailer, now });
       comment(root, env, n.issue, `${marker('nudge', { at: isoNoMs(now), count: n.count })}\nReminder emailed to the champion: waiting ${n.days} days.`);
       emailed.push(n.issue);
@@ -189,13 +202,63 @@ export async function emailNudges(root, nudged, { env = process.env, now = new D
   return emailed;
 }
 
-/** runSweep, then (email mode) the reminder emails. Adds `emailed` (issue numbers) in email mode. */
+/**
+ * Email mode, job 4 (see the top of this file): undo emails for changes still in their undo
+ * window that have no live FYI code. Returns the issue numbers emailed. A failure on one issue is
+ * reported and the rest go on; a failed send marks its code dead, so the next run tries again.
+ */
+export async function emailUndoNotices(root, { env = process.env, now = new Date(), fetch, sleep, repoUrl, settings = loadSettings(root), onError = (e) => process.stderr.write(`sweep: could not email the undo notice for issue #${e.issue}: ${e.error}\n`), log = (l) => process.stdout.write(`${l}\n`) } = {}) {
+  const bot = settings.approvals.botLogin;
+  const days = settings.thresholds.undoWindowDays;
+  const due = [];
+  for (const issue of listIssues(root, env, { state: 'all', label: WINDOW_LABEL })) {
+    try {
+      if (readMarkers(issue.comments, 'reverted', bot).length) continue;
+      const applied = readMarkers(issue.comments, 'applied', bot).at(-1);
+      const start = new Date(applied ? applied.fields.at : issue.createdAt).getTime();
+      const end = start + days * DAY;
+      if (!Number.isFinite(start) || now.getTime() >= end) continue;
+      if (sentCodes(issue.comments, bot).some((k) => k.kind === 'fyi')) continue; // notify (or an earlier sweep) sent it
+      due.push({ issue, left: Math.max(1, Math.ceil((end - now.getTime()) / DAY)) });
+    } catch (e) {
+      onError({ issue: issue.number, error: safeMessage(e) });
+    }
+  }
+  if (!due.length) return [];
+  const problem = mailProblem(settings, env, 'no undo email');
+  if (problem) { log(problem); return []; }
+  const mailer = createMailer({ mailbox: settings.notices.mailbox, creds: mailCreds(env), fetch, sleep });
+  const emailed = [];
+  for (const { issue, left } of due) {
+    try {
+      const meta = parseIssueBody(issue.body);
+      const champion = settings.departments.find((d) => d?.name === meta?.department)?.champion;
+      if (!meta || typeof champion?.email !== 'string') { onError({ issue: issue.number, error: 'no champion email for the department' }); continue; }
+      const data = {
+        issue: issue.number, department: meta.department, type: meta.type, note: meta.note, line: meta.line, target: meta.target,
+        champion: champion.name, issueUrl: issueLink(env, issue.number, repoUrl), undoDays: left, approved: !issue.labels.includes('fyi'),
+      };
+      await sendCodedEmail({ root, env, issue: issue.number, kind: 'fyi', to: champion.email, build: (code) => fyiEmail({ ...data, code }), mailer, now });
+      emailed.push(issue.number);
+    } catch (e) {
+      onError({ issue: issue.number, error: safeMessage(e) });
+    }
+  }
+  return emailed;
+}
+
+/**
+ * runSweep, then (email mode) the reminder emails and the undo emails. Adds `emailed` (issue
+ * numbers reminded) and `undoEmailed` (issue numbers sent an undo email) in email mode.
+ */
 export async function sweep(root, o = {}) {
   const res = runSweep(root, o);
   const settings = loadSettings(root);
   if (settings.notices.channel !== 'email') return res;
-  const emailed = await emailNudges(root, res.nudged, { env: o.env, now: o.now, fetch: o.fetch, sleep: o.sleep, settings, ...(o.log ? { log: o.log } : {}), ...(o.onError ? { onError: o.onError } : {}) });
-  return { ...res, emailed };
+  const mo = { env: o.env, now: o.now, fetch: o.fetch, sleep: o.sleep, repoUrl: o.repoUrl, settings, ...(o.log ? { log: o.log } : {}), ...(o.onError ? { onError: o.onError } : {}) };
+  const emailed = await emailNudges(root, res.nudged, mo);
+  const undoEmailed = await emailUndoNotices(root, mo);
+  return { ...res, emailed, undoEmailed };
 }
 
 async function main(argv) {

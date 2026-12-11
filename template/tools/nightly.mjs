@@ -278,7 +278,7 @@ export function stepPublish(o) {
   // The night the changes were applied for (a manual run can cross midnight between steps).
   const night = typeof applied.night === 'string' ? applied.night : o.night;
   const pub = publishPending(o.root, applied.pending, {
-    night, env: o.env, push: o.push, remote: o.remote, now: o.now, staleDays: settings.thresholds.staleDays,
+    night, env: o.env, push: o.push, remote: o.remote, now: o.now, staleDays: settings.thresholds.staleDays, channel: settings.notices.channel,
   });
   const recPath = join(o.root, run.record);
   const rec = withIssues(readJson(recPath, {}), pub);

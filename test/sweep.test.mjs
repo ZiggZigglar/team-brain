@@ -133,6 +133,8 @@ test('nudge: not at day 2, due at day 3 with a label, marker and result', () => 
   assert.deepEqual(r.nudged, [{ issue: 2, department: 'finance', days: 3 }]);
   assert.ok(fx.gh.labels(2).includes('nudge-due'));
   assert.deepEqual(nudges(fx).map((m) => m.fields.count), ['1']);
+  assert.ok(fx.gh.issue(2).comments.some((c) => c.body.includes('Reminder due (label nudge-due): waiting 3 days.')));
+  assert.ok(!fx.gh.issue(2).comments.some((c) => /Reminder sent/.test(c.body)), 'the sweep does not claim it was sent');
   assert.ok(!fx.gh.labels(1).includes('nudge-due') && !fx.gh.labels(3).includes('nudge-due'));
 });
 

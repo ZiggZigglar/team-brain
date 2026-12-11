@@ -124,6 +124,17 @@ test('ALLOWED_CLIENT_IDS limits which client apps may call', async () => {
   assert.ok(e instanceof AuthError && e.status === 403 && e.code === 'access_denied' && /not allowed/.test(e.message));
 });
 
+test('ALLOWED_CLIENT_IDS set: a token without azp (or with only appid) is refused', async () => {
+  const entra = fakeEntra([k1]);
+  const APP = '11111111-2222-4333-8444-555555555555';
+  const v = createVerifier({ tenantId: TENANT, audiences: [CLIENT], requiredScope: 'brain.use', allowedClientIds: [APP], fetch: entra.fetch, now: () => NOW_MS });
+  await v.verify(signToken(k1, goodClaims({ azp: APP })));
+  for (const claims of [goodClaims({ azp: undefined }), goodClaims({ azp: undefined, appid: APP }), goodClaims({ azp: '' })]) {
+    const e = await v.verify(signToken(k1, claims)).catch((x) => x);
+    assert.ok(e instanceof AuthError && e.status === 403 && e.code === 'access_denied' && /not allowed/.test(e.message));
+  }
+});
+
 test('concurrent requests at a cold start share one key fetch', async () => {
   const { entra, v } = setup();
   await Promise.all(Array.from({ length: 50 }, () => v.verify(signToken(k1))));

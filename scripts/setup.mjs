@@ -218,11 +218,11 @@ async function main() {
   say('Next steps');
   if (!args.push) say('  1. Push both repos with the commands printed above (or rerun this with --push).');
   if (answers.notices?.channel === 'email') {
-    say(`  ${args.push ? 1 : 2}. Email notices: set up the shared mailbox ${answers.notices.mailbox} and the Entra app (Mail.Send and Mail.ReadWrite, limited to that mailbox) as docs/EMAIL.md explains, then set the MAIL_* secrets. Forms intake: power-automate/INTAKE-FORMS.md.`);
+    say(`  ${args.push ? 1 : 2}. Email notices: if not done yet, create the shared mailbox ${answers.notices.mailbox} and the Entra app (Mail.Send and Mail.ReadWrite), and limit the app to that one mailbox (docs/EMAIL.md, step 3). Then try it as docs/EMAIL.md step 5 explains. Forms intake: power-automate/INTAKE-FORMS.md.`);
   } else {
     say(`  ${args.push ? 1 : 2}. Create the Power Automate flows: power-automate/APPROVAL-FLOW.md (approvals) and power-automate/INTAKE-FORMS.md (Teams and Forms intake).`);
   }
-  say(`  ${args.push ? 2 : 3}. Add the MCP tools to your MCP server: mcp/docs/ADD-TO-YOUR-MCP-SERVER.md, and see adoption/docs/ROLLOUT.md.`);
+  say(`  ${args.push ? 2 : 3}. MCP tools for Claude: run the ready-made hosted server (mcp/docs/HOSTED-SERVER.md), or add the tools to your own MCP server (mcp/docs/ADD-TO-YOUR-MCP-SERVER.md). Then see adoption/docs/ROLLOUT.md.`);
   if (answers.auth === 'bedrock' || answers.auth === 'vertex' || answers.auth === 'foundry') {
     say(`  - Set editor.model in ${ANSWERS_FILE} to the ${answers.auth} model name, then rerun setup.`);
   }

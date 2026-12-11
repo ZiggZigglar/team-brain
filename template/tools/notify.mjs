@@ -19,6 +19,8 @@
 //   - one FYI per merged change to its champion (reply UNDO within the undo window), with its
 //     own code (email-fyi block), so each reply maps to exactly one issue.
 // A rerun sends nothing twice: an issue that already has a live code of that kind is skipped.
+// An FYI whose email failed is sent again by the daily sweep (sweep.mjs, job 4), which also
+// skips any issue that already has a live FYI code.
 // A failed email is a workflow warning (HTTP status only) and does not stop the others.
 //
 // Usage: node notify.mjs [--root .] [--night YYYY-MM-DD] [--dry-run] [--repo-url <https url>] [--run-url <https url>]

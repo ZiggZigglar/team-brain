@@ -18,7 +18,7 @@ import { parseInboxItem } from './lib/inbox.mjs';
 import { validateProposals, mustWait } from './lib/proposals.mjs';
 import { formatIssueBody, issueTitle } from './lib/issue-body.mjs';
 import { git, run, diffCounts } from './lib/git.mjs';
-import { marker, comment, isoNoMs } from './lib/approvals.mjs';
+import { marker, comment, isoNoMs, undoHow } from './lib/approvals.mjs';
 import { checkTrees } from './guard.mjs';
 import { loadSettings, resolveToday, parseArgs } from './lib/settings.mjs';
 
@@ -270,7 +270,7 @@ export function applyProposals(repoRoot, doc, { night, settings = loadSettings(r
   // The nightly workflow defers this until the default branch reached the remote, so no issue,
   // marker or waiting branch ever describes a change that did not land.
   if (defer) return { ...result, pending };
-  const pub = publishPending(repoRoot, pending, { night, env, push, remote, now, staleDays: settings.thresholds?.staleDays });
+  const pub = publishPending(repoRoot, pending, { night, env, push, remote, now, staleDays: settings.thresholds?.staleDays, channel: settings.notices?.channel });
   return withIssues(result, pub);
 }
 
@@ -292,7 +292,7 @@ export function withIssues(result, pub) {
  * remote gets no issue (there would be nothing to approve).
  * @returns {{ issues: Record<string, string|null>, alerts: object[] }}
  */
-export function publishPending(repoRoot, pending, { night, env, push = false, remote = 'origin', now = new Date(), staleDays } = {}) {
+export function publishPending(repoRoot, pending, { night, env, push = false, remote = 'origin', now = new Date(), staleDays, channel } = {}) {
   const G = (args) => git(repoRoot, args, env);
   const alerts = [];
   const unpushed = new Set();
@@ -324,7 +324,7 @@ export function publishPending(repoRoot, pending, { night, env, push = false, re
         const num = /\/issues\/(\d+)$/.exec(url ?? '')?.[1];
         if (c.mergeSha && num) {
           try {
-            comment(repoRoot, env, num, `${marker('applied', { sha: c.mergeSha, at: isoNoMs(now), note: c.note })}\nAlready merged by the nightly editor. Add the label \`undo\` within the undo window to revert it.`);
+            comment(repoRoot, env, num, `${marker('applied', { sha: c.mergeSha, at: isoNoMs(now), note: c.note })}\nAlready merged by the nightly editor. To revert it within the undo window, ${undoHow(channel)}.`);
           } catch { alerts.push({ kind: 'issue-failed', id: c.id, rules: ['gh-issue-comment'] }); }
         }
       } catch {

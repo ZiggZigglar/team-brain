@@ -7,6 +7,14 @@ import { run } from './git.mjs';
 import { DEFAULT_BOT_LOGIN } from './config.mjs';
 
 export const WINDOW_LABEL = 'undo-window';
+
+/**
+ * How a champion undoes a merged change, for issue comments: by email reply in email mode
+ * (notices.channel "email"), by the `undo` label otherwise.
+ */
+export const undoHow = (channel) => (channel === 'email'
+  ? 'reply UNDO to the team-brain email about it'
+  : 'add the label `undo`');
 export const TIMED_OUT_LABEL = 'timed-out';
 export const NUDGE_LABEL = 'nudge-due';
 export const BRANCH_RE = /^brain\/\d{4}-\d{2}-\d{2}\/[A-Za-z0-9][A-Za-z0-9_-]{0,71}$/;

@@ -13,7 +13,7 @@ import { notify } from '../template/tools/notify.mjs';
 import { runSweep } from '../template/tools/sweep.mjs';
 import { handleApproval } from '../template/tools/approval.mjs';
 import { handleUndo } from '../template/tools/revert.mjs';
-import { readReplies, firstWord, authFailed, isAutomatic, htmlToText, PROCESSED_FOLDER } from '../template/tools/mail-approvals.mjs';
+import { readReplies, firstWord, authFailed, isAutomatic, htmlToText, replyText, issueMissing, PROCESSED_FOLDER } from '../template/tools/mail-approvals.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const MAILBOX = 'brain@bluebird.example';
@@ -268,7 +268,55 @@ test('a dead code (its email failed) is refused and the champion is told a new e
   });
   assert.equal(r.reason, 'expired');
   assert.match(fg.sent[0].content, /expired/);
-  assert.match(fg.sent[0].content, /new email with a fresh code will come/);
+  assert.match(fg.sent[0].content, /If the change is still waiting, a reminder with a fresh code will come/);
+  assert.ok(!/daily check/.test(fg.sent[0].content));
+});
+
+test('a dead FYI code is refused and the champion is told the daily check sends a fresh undo email', async () => {
+  const { r, fg } = await refused({ issue: FYI, word: 'UNDO' }, ({ fx, codes }) => {
+    comment(fx.root, fx.env, FYI, failedMarker({ code: codes[FYI], status: 503, at: '2026-12-10T08:00:01Z' }));
+  });
+  assert.equal(r.reason, 'expired');
+  assert.match(fg.sent[0].content, /While the undo window is open, a new email with a fresh code comes with the next daily check/);
+  assert.ok(!/reminder/.test(fg.sent[0].content));
+});
+
+test('reply texts for expired and error codes depend on the kind of code', () => {
+  for (const k of ['request', 'nudge']) {
+    assert.match(replyText('expired', k), /reminder with a fresh code/);
+    assert.match(replyText('error', k), /next reminder brings a fresh code/);
+  }
+  assert.match(replyText('expired', 'fyi'), /next daily check/);
+  assert.match(replyText('error', 'fyi'), /can undo the change by hand/);
+  assert.doesNotMatch(replyText('error', 'fyi'), /reminder/);
+  assert.match(replyText('error', undefined), /Check the issue on GitHub, or ask the admin/);
+  assert.doesNotMatch(replyText('error', undefined), /reminder|fresh code/);
+  assert.match(replyText('used', 'fyi'), /already used/);
+});
+
+test('issueMissing matches only gh\'s issue-not-found wording', () => {
+  assert.ok(issueMissing('gh issue failed (exit 1): GraphQL: Could not resolve to an issue or pull request with the number of 99. (repository.issue)'));
+  assert.ok(issueMissing('gh issue failed (exit 1): HTTP 404: Not Found (https://api.github.example/repos/bluebird/brain/issues/99)'));
+  assert.ok(issueMissing('gh api failed (exit 1): gh: Not Found (HTTP 404)'));
+  assert.ok(!issueMissing('gh could not start: spawnSync gh ENOENT'));
+  assert.ok(!issueMissing('/bin/sh: gh: command not found'));
+  assert.ok(!issueMissing('gh issue failed (exit 1): error connecting to api.github.com'));
+  assert.ok(!issueMissing('gh issue failed (exit 1): HTTP 502: Bad Gateway'));
+});
+
+test('a reply for an issue that does not exist is refused (unknown code), not retried', async () => {
+  const { r } = await refused({ issue: 99, from: ANA, code: 'AAAAAAAAAAAA' });
+  assert.equal(r.reason, 'unknown-code');
+});
+
+test('a gh failure that says "command not found" is retried later, not treated as a missing issue', async () => {
+  const { fx, fg, reply, read } = await emailed();
+  reply();
+  fx.gh.update((s) => { s.failCommands = ['issue view']; s.failMessage = '/bin/sh: gh: command not found'; });
+  const r = await read();
+  assert.deepEqual(r.handled.map((h) => h.status), ['retry']);
+  assert.equal(fg.inbox[0].isRead, false);
+  assert.equal(fg.sent.length, 0);
 });
 
 test('no code in the subject: refused with no reply, even to a champion', async () => {
@@ -420,6 +468,42 @@ test('a Graph error on moving is logged with the status only and the run goes on
   assert.ok(logs.some((l) => l === '::warning::A message could not be moved to "team-brain processed": Moving a message failed: HTTP 400'));
   assert.ok(!logs.join('\n').includes(SECRET));
   assert.ok(!logs.join('\n').includes(ANA), 'addresses are not logged');
+});
+
+test('a 503 on moving is not retried (the move may have happened); 429 is', async () => {
+  const { fg, reply, read } = await emailed();
+  reply({ from: 'a@else.example' });
+  const moves = [];
+  const orig = fg.fetch;
+  const fetch = async (u, i) => {
+    if (/\/move$/.test(String(u))) { moves.push(u); if (moves.length === 1) return new Response('{}', { status: 503 }); }
+    return orig(u, i);
+  };
+  const logs = [];
+  await read({ fetch, log: (l) => logs.push(l) });
+  assert.equal(moves.length, 1, 'one move attempt only');
+  assert.ok(logs.some((l) => l === '::warning::A message could not be moved to "team-brain processed": Moving a message failed: HTTP 503'));
+  const t = await emailed();
+  t.reply({ from: 'a@else.example' });
+  const m2 = [];
+  const f2 = async (u, i) => {
+    if (/\/move$/.test(String(u))) { m2.push(u); if (m2.length === 1) return new Response('{}', { status: 429, headers: { 'retry-after': '0' } }); }
+    return t.fg.fetch(u, i);
+  };
+  await t.read({ fetch: f2 });
+  assert.equal(m2.length, 2);
+  assert.equal(t.processed().length, 1);
+});
+
+test('an error after the code was read: the reply text fits the kind (FYI: an admin can undo by hand)', async () => {
+  const { fx, fg, reply, read } = await emailed();
+  reply({ issue: FYI, word: 'UNDO' });
+  fx.gh.update((s) => { s.failCommands = ['issue comment']; });
+  const r = await read();
+  assert.deepEqual(r.handled.map((h) => [h.status, h.reason]), [['error', 'error']]);
+  assert.equal(fg.sent.length, 1);
+  assert.match(fg.sent[0].content, /can undo the change by hand/);
+  assert.ok(!/reminder/.test(fg.sent[0].content));
 });
 
 // ---- the workflow

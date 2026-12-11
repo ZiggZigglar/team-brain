@@ -14,11 +14,11 @@ const all = (flag) => argv.flatMap((a, i) => (argv[i - 1] === flag ? [a] : []));
 const one = (flag) => all(flag)[0];
 const bodyOf = () => (one('--body-file') ? fs.readFileSync(one('--body-file'), 'utf8') : one('--body') ?? '');
 const [cmd, sub] = argv;
-const issue = (n) => { const i = st.issues.find((x) => x.number === Number(n)); if (!i) { console.error('no such issue ' + n); process.exit(1); } return i; };
+const issue = (n) => { const i = st.issues.find((x) => x.number === Number(n)); if (!i) { console.error('GraphQL: Could not resolve to an issue or pull request with the number of ' + n + '. (repository.issue)'); process.exit(1); } return i; };
 const names = (i) => i.labels.map((l) => l.name);
 let out = '';
 if (st.failOnce && st.failOnce.includes(cmd + ' ' + sub)) { st.failOnce.splice(st.failOnce.indexOf(cmd + ' ' + sub), 1); fs.writeFileSync(statePath, JSON.stringify(st)); console.error('forced one-time failure'); process.exit(1); }
-if (st.failCommands && st.failCommands.includes(cmd + ' ' + sub)) { fs.writeFileSync(statePath, JSON.stringify(st)); console.error('forced failure'); process.exit(1); }
+if (st.failCommands && st.failCommands.includes(cmd + ' ' + sub)) { fs.writeFileSync(statePath, JSON.stringify(st)); console.error(st.failMessage || 'forced failure'); process.exit(1); }
 if (cmd === 'issue' && sub === 'create') {
   const n = st.issues.length + 1;
   st.issues.push({ number: n, title: one('--title'), body: bodyOf(), state: 'OPEN', createdAt: st.now, labels: all('--label').map((name) => ({ name })), comments: [], closeReason: null });

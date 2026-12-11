@@ -13,8 +13,10 @@
 //   2. the subject carries `[team-brain #<n> <code>]`;
 //   3. issue #n has a live bot-written email block (email-request, email-nudge or email-fyi)
 //      whose sha256 is the SHA-256 of that code (a code marked email-failed is dead: refused,
-//      and the champion is told a new email will come); the code was not used before (an
+//      and the champion is told how a fresh code comes); the code was not used before (an
 //      email-used block with the same hash);
+//      (an expired request or reminder code: a later reminder brings a fresh one; an expired
+//      FYI code: the daily sweep sends a fresh undo email while the window is open)
 //   4. the From address AND the Sender address both equal the address the code was sent to,
 //      and that address is still the champion of the issue's department in the config;
 //   5. the first word of the reply body (above any quoted text) is APPROVE or REJECT for a
@@ -47,7 +49,7 @@ import { fileURLToPath } from 'node:url';
 import { loadSettings, resolveToday, parseArgs } from './lib/settings.mjs';
 import { parseIssueBody } from './lib/issue-body.mjs';
 import { viewIssue, comment, marker, readMarkers, isoNoMs, emailTrust, WINDOW_LABEL } from './lib/approvals.mjs';
-import { parseSubject, sentCodes, hashCode, createMailer, mailCreds, mailProblem, safeMessage, EMAIL_FAILED_MARKER } from './lib/mail.mjs';
+import { parseSubject, sentCodes, hashCode, createMailer, mailCreds, mailProblem, safeMessage, EMAIL_FAILED_MARKER, EMAIL_MARKERS } from './lib/mail.mjs';
 import { GRAPH, graphCall, getToken } from './lib/graph-auth.mjs';
 import { handleApproval } from './approval.mjs';
 import { handleUndo } from './revert.mjs';
@@ -138,7 +140,6 @@ function championOf(settings, address) {
 
 const REPLY = {
   'unknown-code': 'The code in your reply does not belong to that change, so nothing was changed. Reply to the team-brain email itself and keep its subject line as it is.',
-  expired: 'The code in your reply has expired (that email could not be delivered properly), so nothing was changed. A new email with a fresh code will come.',
   used: 'This code was already used. Check the change in GitHub to see where it stands.',
   'wrong-sender': 'Your reply came from a different address than the one the team-brain email went to, so nothing was changed. Reply from the address that got the email.',
   'not-champion': 'Your reply was not used because the address it came from is not the champion of that change\'s department in the team-brain settings. Nothing was changed.',
@@ -147,12 +148,48 @@ const REPLY = {
   'not-waiting': 'That change is no longer waiting for an answer (it was already decided, undone or closed), so nothing was changed.',
   'window-closed': 'The undo window for that change has ended, so it is kept. An admin can still undo it by hand.',
   'not-done': 'Your answer was received, but team-brain could not complete it automatically. The issue on GitHub says why, and an admin will look at it.',
-  error: 'Your answer was received, but something went wrong while handling it. An admin can see the details in the workflow log. If the change is still waiting, you will get a new reminder with a fresh code.',
 };
+
+// Texts whose promise depends on the kind of code replied to ('approve' for a request or
+// reminder code, 'undo' for an FYI code, 'unknown' when the code was not read yet).
+const REPLY_BY_KIND = {
+  expired: {
+    approve: 'The code in your reply has expired (that email could not be delivered properly), so nothing was changed. If the change is still waiting, a reminder with a fresh code will come within a few days. Once a change has waited too long, reminders stop: ask the admin.',
+    undo: 'The code in your reply has expired (that email could not be delivered properly), so nothing was changed. While the undo window is open, a new email with a fresh code comes with the next daily check.',
+  },
+  error: {
+    approve: 'Your answer was received, but something went wrong while handling it, so it may not have been used. An admin can see the details in the workflow log. If the change is still waiting, the next reminder brings a fresh code. Once a change has waited too long, reminders stop: ask the admin.',
+    undo: 'Your answer was received, but something went wrong while handling it, so the change may not have been undone. An admin can see the details in the workflow log and can undo the change by hand.',
+    unknown: 'Your answer was received, but something went wrong while handling it, so it may not have been used. An admin can see the details in the workflow log. Check the issue on GitHub, or ask the admin, to see where the change stands.',
+  },
+};
+
+/** The reply text for a refusal reason and the kind of code it was about (request, nudge or fyi). */
+export function replyText(reason, kind) {
+  const k = kind === 'fyi' ? 'undo' : kind === 'request' || kind === 'nudge' ? 'approve' : 'unknown';
+  const byKind = REPLY_BY_KIND[reason];
+  if (byKind) return byKind[k] ?? byKind.approve;
+  return REPLY[reason] ?? REPLY_BY_KIND.error[k];
+}
+
+/** The kind (request, nudge or fyi) of a code recorded on the issue, dead or alive, or null. */
+function sentKindOf(comments, bot, sha) {
+  for (const [kind, name] of Object.entries(EMAIL_MARKERS)) {
+    if (readMarkers(comments, name, bot).some((m) => m.fields.sha256 === sha)) return kind;
+  }
+  return null;
+}
 
 /** A GitHub error that may pass (not "no such issue"): the message is left for the next run. */
 export class RetryLater extends Error {}
-const NOT_FOUND = /could not resolve to an issue|no such issue|not found/i;
+
+/**
+ * True when a gh error says the issue does not exist: the GraphQL wording ("Could not resolve to
+ * an issue or pull request with the number of 99") or the REST 404 form gh prints ("HTTP 404:
+ * Not Found (...)" or "Not Found (HTTP 404)"). Anything else ("command not found", a network
+ * error) may pass, so the message is tried again later.
+ */
+export const issueMissing = (message) => /could not resolve to an issue\b|\bHTTP 404\b/i.test(String(message ?? ''));
 
 /**
  * Check one message and act on it. Returns { status, issue?, answer?, result?, replyTo?, reason? }:
@@ -161,7 +198,7 @@ const NOT_FOUND = /could not resolve to an issue|no such issue|not found/i;
  * champion, the sender checks passed, the message is not automatic, and it carried a code.
  * Throws RetryLater when GitHub could not be read (the caller leaves the message unread).
  */
-export function decide(root, msg, { settings, env, push, remote, now, today, guard }) {
+export function decide(root, msg, { settings, env, push, remote, now, today, guard }, seen = {}) {
   const from = addr(msg.from);
   const sender = addr(msg.sender) || from; // Graph fills sender; without it From is the sender
   const known = from && from === sender && !isAutomatic(msg.internetMessageHeaders) ? championOf(settings, from) : null;
@@ -178,7 +215,7 @@ export function decide(root, msg, { settings, env, push, remote, now, today, gua
 
   const view = () => {
     try { return viewIssue(root, env, tag.issue); } catch (e) {
-      if (NOT_FOUND.test(String(e?.message ?? ''))) return null;
+      if (issueMissing(e?.message)) return null;
       throw new RetryLater('GitHub could not be read');
     }
   };
@@ -189,9 +226,11 @@ export function decide(root, msg, { settings, env, push, remote, now, today, gua
   const sent = sentCodes(issue.comments, bot).find((c) => c.sha256 === sha);
   if (!sent) {
     const dead = readMarkers(issue.comments, EMAIL_FAILED_MARKER, bot).some((m) => m.fields.sha256 === sha);
-    return refuse(dead ? 'expired' : 'unknown-code', { issue: tag.issue });
+    const kind = dead ? sentKindOf(issue.comments, bot, sha) : null;
+    return refuse(dead ? 'expired' : 'unknown-code', { issue: tag.issue, ...(kind ? { kind } : {}) });
   }
-  if (readMarkers(issue.comments, USED_MARKER, bot).some((m) => m.fields.sha256 === sha)) return refuse('used', { issue: tag.issue });
+  seen.kind = sent.kind;
+  if (readMarkers(issue.comments, USED_MARKER, bot).some((m) => m.fields.sha256 === sha)) return refuse('used', { issue: tag.issue, kind: sent.kind });
 
   const to = String(sent.to).trim().toLowerCase();
   if (from !== to || sender !== to) return refuse('wrong-sender', { issue: tag.issue });
@@ -221,7 +260,7 @@ export function decide(root, msg, { settings, env, push, remote, now, today, gua
     : handleApproval(root, { ...common, label: answer === 'APPROVE' ? 'approved' : 'rejected' }).status;
   const ok = ['applied', 'rejected', 'skipped', 'undone', 'already-undone'].includes(result);
   return {
-    status: 'acted', issue: tag.issue, answer, result,
+    status: 'acted', issue: tag.issue, answer, result, kind: sent.kind,
     ...(ok ? {} : { reason: result === 'window-closed' ? 'window-closed' : 'not-done', ...(known ? { replyTo: from } : {}) }),
   };
 }
@@ -229,18 +268,18 @@ export function decide(root, msg, { settings, env, push, remote, now, today, gua
 // ---- the mailbox (Graph). Each call is one small function so a Graph detail is easy to fix.
 
 /**
- * A mailbox reader for the shared mailbox. Calls are retried on 429, 503 and 504 (reads and
- * marking are safe to repeat). Errors carry the HTTP status only.
+ * A mailbox reader for the shared mailbox. Reads and marking read are retried on 429, 503 and
+ * 504 (safe to repeat); the move only on 429 (see move). Errors carry the HTTP status only.
  */
 export function createMailbox({ mailbox, creds, fetch = globalThis.fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   const ctx = { fetch, sleep };
   const base = `${GRAPH}/users/${encodeURIComponent(mailbox)}`;
   let token = null;
-  const call = async (what, method, url, body, headers = {}) => {
+  const call = async (what, method, url, body, headers = {}, extra = {}) => {
     token ??= await getToken(ctx, creds, { showCode: false });
     return graphCall(ctx, what, method, url, {
       headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}), ...headers },
-      body: body ? JSON.stringify(body) : undefined, showCode: false, timeoutMs: 30000,
+      body: body ? JSON.stringify(body) : undefined, showCode: false, timeoutMs: 30000, ...extra,
     });
   };
 
@@ -274,8 +313,12 @@ export function createMailbox({ mailbox, creds, fetch = globalThis.fetch, sleep 
   const msgUrl = (id) => `${base}/messages/${encodeURIComponent(id)}`;
   /** Mark a message read (it then never comes back in unread()). */
   const markRead = (id) => call('Marking a message read', 'PATCH', msgUrl(id), { isRead: true });
-  /** Move a message to the processed folder (the move gives it a new id). */
-  const move = async (id) => call('Moving a message', 'POST', `${msgUrl(id)}/move`, { destinationId: await processedFolder() });
+  /**
+   * Move a message to the processed folder (the move gives it a new id). Retried on 429 only:
+   * after a 503 or 504 the move may already have happened, and a second move of the old id
+   * would fail. A message that stays in the Inbox is already marked read, so nothing is lost.
+   */
+  const move = async (id) => call('Moving a message', 'POST', `${msgUrl(id)}/move`, { destinationId: await processedFolder() }, {}, { retry: [429] });
 
   return { unread, processedFolder, markRead, move };
 }
@@ -299,8 +342,9 @@ export async function readReplies(root, { push = false, remote = 'origin', env =
   for (const msg of await box.unread()) {
     if (typeof msg?.id !== 'string' || !msg.id) continue;
     let r;
+    const seen = {};
     try {
-      r = decide(root, msg, { settings, env, push, remote, now, today, guard });
+      r = decide(root, msg, { settings, env, push, remote, now, today, guard }, seen);
     } catch (e) {
       const received = Date.parse(msg.receivedDateTime ?? '');
       const fresh = Number.isFinite(received) && now.getTime() - received < RETRY_HOURS * 3600000;
@@ -313,7 +357,7 @@ export async function readReplies(root, { push = false, remote = 'origin', env =
       // Anything else, or a message that has been retried for a day: filed as an error.
       const from = addr(msg.from);
       const known = from && from === (addr(msg.sender) || from) && !authFailed(msg.internetMessageHeaders) && !isAutomatic(msg.internetMessageHeaders) ? championOf(settings, from) : null;
-      r = { status: 'error', reason: 'error', ...(known ? { replyTo: from } : {}) };
+      r = { status: 'error', reason: 'error', ...(seen.kind ? { kind: seen.kind } : {}), ...(known ? { replyTo: from } : {}) };
       log(`::warning::A reply could not be handled: ${safeMessage(e)}`);
     }
     // Mark read first, and reply only once that worked: a message that cannot be marked read
@@ -326,10 +370,10 @@ export async function readReplies(root, { push = false, remote = 'origin', env =
     if (r.replyTo && markedRead) {
       const n = r.issue ? ` (issue #${r.issue})` : '';
       try {
-        await mailer.sendMail({ to: r.replyTo, subject: `[team-brain] About your reply${n}`, text: `${REPLY[r.reason] ?? REPLY.error}\n\nThis is an automatic message from team-brain.` });
+        await mailer.sendMail({ to: r.replyTo, subject: `[team-brain] About your reply${n}`, text: `${replyText(r.reason, r.kind)}\n\nThis is an automatic message from team-brain.` });
       } catch (e) { log(`::warning::A reply to the champion could not be sent: ${safeMessage(e)}`); }
     }
-    const { replyTo, ...entry } = r;
+    const { replyTo, kind, ...entry } = r;
     handled.push({ id: msg.id, ...entry });
     log(`${r.status}${r.issue ? ` #${r.issue}` : ''}${r.answer ? ` ${r.answer}` : ''}${r.result ? ` -> ${r.result}` : ''}${r.reason ? ` (${r.reason})` : ''}`);
   }

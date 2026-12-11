@@ -248,16 +248,19 @@ export function requestEmail(c, { reminder = false } = {}) {
 export const nudgeEmail = (c) => requestEmail(c, { reminder: true });
 
 /**
- * FYI for one change that was merged without waiting (kind fyi): reply UNDO within the window.
+ * FYI for one merged change (kind fyi): reply UNDO within the window. Sent by notify for changes
+ * merged without waiting, and by the daily sweep (`approved` true for a change that was approved,
+ * `undoDays` then the days left).
  * @param {{ issue: number, code: string, department: string, type: string, note: string,
- *   line?: string|null, target?: string|null, champion?: string, issueUrl?: string, undoDays: number }} c
+ *   line?: string|null, target?: string|null, champion?: string, issueUrl?: string, undoDays: number,
+ *   approved?: boolean }} c
  */
 export function fyiEmail(c) {
   const subject = buildSubject(c.issue, c.code, `Brain updated: ${c.department}`);
   const days = Number(c.undoDays) || 7;
   const parts = [
     hello(c.champion),
-    P(`For your information: the nightly editor ${esc(DONE[c.type] ?? 'changed a fact')} in ${where(c)}. It is already in the brain.`),
+    P(`For your information: ${c.approved ? 'an approved change' : 'the nightly editor'} ${esc(DONE[c.type] ?? 'changed a fact')} in ${where(c)}. It is already in the brain.`),
     ...changeLines(c),
     P(`<strong>Reply UNDO within ${esc(days)} days to undo</strong> (as the first word of your reply, keeping the subject line as it is). No reply means the change is kept.`),
     LINK(c.issueUrl, `Issue #${c.issue} on GitHub`),

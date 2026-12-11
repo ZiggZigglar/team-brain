@@ -224,6 +224,11 @@ test('email mode turns the reply reader on (TEAM_BRAIN_MAIL=true); back to Teams
   let r = w.setup({ notices: { channel: 'email', mailbox: 'brain@bluebird.example' } }, [], env);
   assert.equal(r.status, 0, r.out);
   assert.equal(w.gh.state().variables['bluebird/brain'].TEAM_BRAIN_MAIL, 'true');
+  // Next steps: the secrets were just set, so it says what is left (the mailbox limit), and
+  // offers both ways to give Claude the MCP tools.
+  assert.match(r.out, /limit the app to that one mailbox \(docs\/EMAIL\.md, step 3\)/);
+  assert.doesNotMatch(r.out, /then set the MAIL_\* secrets/);
+  assert.match(r.out, /mcp\/docs\/HOSTED-SERVER\.md\), or add the tools to your own MCP server \(mcp\/docs\/ADD-TO-YOUR-MCP-SERVER\.md\)/);
   r = w.setup({ notices: { channel: 'teams' } }, [], env);
   assert.equal(r.status, 0, r.out);
   assert.equal(w.gh.state().variables['bluebird/brain'].TEAM_BRAIN_MAIL, 'false');

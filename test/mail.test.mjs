@@ -4,7 +4,9 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { put } from './helpers.mjs';
 import { createFakeGraph } from './fake-graph.mjs';
-import { setup, opts, daysLater, NIGHT, g } from './approval-fixture.mjs';
+import { setup, opts, daysLater, NIGHT, g, addLabel, BOT as FLOW } from './approval-fixture.mjs';
+import { handleApproval } from '../template/tools/approval.mjs';
+import { handleUndo } from '../template/tools/revert.mjs';
 import { makeDigestRepo, NOW as DIGEST_NOW } from './digest-fixture.mjs';
 import {
   newCode, hashCode, buildSubject, parseSubject, emailMarker, failedMarker, sentCodes, createMailer,
@@ -14,7 +16,7 @@ import { readMarkers } from '../template/tools/lib/approvals.mjs';
 import { applyDefaults, validateConfig } from '../template/tools/lib/config.mjs';
 import { loadSettings } from '../template/tools/lib/settings.mjs';
 import { notify } from '../template/tools/notify.mjs';
-import { sweep } from '../template/tools/sweep.mjs';
+import { sweep, emailUndoNotices } from '../template/tools/sweep.mjs';
 import { runDigest } from '../template/tools/digest.mjs';
 
 const MAILBOX = 'brain@bluebird.example';
@@ -283,7 +285,7 @@ test('sweep (email): the reminder is emailed with a new code, no nudge-due label
   assert.deepEqual(r.nudged, [{ issue: 2, department: 'finance', days: 3, count: 1 }]);
   assert.deepEqual(r.emailed, [2]);
   assert.ok(!fx.gh.labels(2).includes('nudge-due'));
-  const mail = fg.sent.at(-1);
+  const mail = fg.sent.find((x) => x.to === 'ana@bluebird.example');
   assert.equal(mail.to, 'ana@bluebird.example');
   assert.match(mail.subject, /^\[team-brain #2 [A-Za-z0-9_-]{12}\] Reminder: approve a change to finance$/);
   assert.match(mail.content, /Reminder: waiting 3 days/);
@@ -291,6 +293,123 @@ test('sweep (email): the reminder is emailed with a new code, no nudge-due label
   assert.equal(m.fields.sha256, hashCode(codeOf(mail.subject)));
   assert.deepEqual(readMarkers(fx.gh.issue(2).comments, 'nudge').map((x) => x.fields.count), ['1']);
   assert.deepEqual((await run(3)).emailed, [], 'a rerun the same day sends nothing');
+});
+
+test('sweep (email): a reminder links to its GitHub issue, like the request does', async () => {
+  const fx = emailFixture();
+  const fg = createFakeGraph({ mailbox: MAILBOX });
+  fx.gh.setNow(daysLater(3).toISOString());
+  const env = { ...fx.env, GITHUB_SERVER_URL: 'https://github.example', GITHUB_REPOSITORY: 'bluebird/brain' };
+  await sweep(fx.root, { ...opts(fx), env, now: daysLater(3), today: daysLater(3).toISOString().slice(0, 10), fetch: fg.fetch, sleep: noSleep, log: () => {} });
+  const mail = fg.sent.find((x) => /Reminder: approve/.test(x.subject));
+  assert.ok(mail.content.includes('<a href="https://github.example/bluebird/brain/issues/2">Issue #2 on GitHub</a>'));
+});
+
+// ---- undo emails from the sweep (email mode)
+
+const sweepAt = (fx, fg, days, o = {}) => {
+  fx.gh.setNow(daysLater(days).toISOString());
+  return sweep(fx.root, { ...opts(fx), env: fx.env, now: daysLater(days), today: daysLater(days).toISOString().slice(0, 10), fetch: fg.fetch, sleep: noSleep, log: () => {}, ...o });
+};
+const liveFyi = (fx, n) => sentCodes(fx.gh.issue(n).comments, BOT).filter((k) => k.kind === 'fyi');
+
+test('sweep (email): an FYI whose email failed is sent again by the next sweep, once', async () => {
+  const fx = emailFixture();
+  const fg = createFakeGraph({ mailbox: MAILBOX, failures: { sendmail: [{ status: 200 }, { status: 503 }] } }); // alert ok, FYI fails
+  await notify(fx.root, { night: NIGHT, env: fx.env, fetch: fg.fetch, sleep: noSleep, now: daysLater(0), log: () => {} });
+  assert.equal(readMarkers(fx.gh.issue(1).comments, 'email-failed').length, 1);
+  assert.deepEqual(liveFyi(fx, 1), []);
+  const r = await sweepAt(fx, fg, 1);
+  assert.deepEqual(r.undoEmailed, [1]);
+  const mail = fg.sent.at(-1);
+  assert.equal(mail.to, 'marco@bluebird.example');
+  assert.match(mail.subject, /^\[team-brain #1 [A-Za-z0-9_-]{12}\] Brain updated: sales$/);
+  assert.match(mail.content, /the nightly editor/);
+  assert.match(mail.content, /Reply UNDO within 6 days to undo/);
+  assert.equal(liveFyi(fx, 1).length, 1);
+  assert.equal(liveFyi(fx, 1)[0].sha256, hashCode(codeOf(mail.subject)));
+  assert.deepEqual((await sweepAt(fx, fg, 2)).undoEmailed, [], 'not again once a live code exists');
+});
+
+test('sweep (email): a change approved after waiting gets an undo email from the sweep', async () => {
+  const fx = emailFixture();
+  const fg = createFakeGraph({ mailbox: MAILBOX });
+  await notify(fx.root, { night: NIGHT, env: fx.env, fetch: fg.fetch, sleep: noSleep, now: daysLater(0), log: () => {} });
+  fx.gh.setNow(daysLater(1).toISOString());
+  addLabel(fx.gh, 2, 'approved');
+  assert.equal(handleApproval(fx.root, { issue: 2, label: 'approved', sender: FLOW, ...opts(fx), now: daysLater(1), today: daysLater(1).toISOString().slice(0, 10) }).status, 'applied');
+  const sent = fg.sent.length;
+  const r = await sweepAt(fx, fg, 1.5);
+  assert.deepEqual(r.undoEmailed, [2]);
+  assert.equal(fg.sent.length, sent + 1);
+  const mail = fg.sent.at(-1);
+  assert.equal(mail.to, 'ana@bluebird.example');
+  assert.match(mail.subject, /^\[team-brain #2 [A-Za-z0-9_-]{12}\] Brain updated: finance$/);
+  assert.match(mail.content, /an approved change/);
+  assert.match(mail.content, /Reply UNDO within 7 days to undo/);
+  assert.equal(liveFyi(fx, 2).length, 1);
+  assert.deepEqual((await sweepAt(fx, fg, 2)).undoEmailed, []);
+});
+
+test('sweep (email): no undo email when notify already sent the FYI, and notify sends none after the sweep did', async () => {
+  const fx = emailFixture();
+  const fg = createFakeGraph({ mailbox: MAILBOX });
+  await notify(fx.root, { night: NIGHT, env: fx.env, fetch: fg.fetch, sleep: noSleep, now: daysLater(0), log: () => {} });
+  assert.deepEqual((await sweepAt(fx, fg, 0.1)).undoEmailed, []);
+  assert.equal(liveFyi(fx, 1).length, 1);
+  // The other order: the sweep runs first on the night, then notify.
+  const fx2 = emailFixture();
+  const fg2 = createFakeGraph({ mailbox: MAILBOX });
+  assert.deepEqual((await sweepAt(fx2, fg2, 0)).undoEmailed, [1]);
+  const n = await notify(fx2.root, { night: NIGHT, env: fx2.env, fetch: fg2.fetch, sleep: noSleep, now: daysLater(0), log: () => {} });
+  assert.deepEqual(n.emails.map((e) => e.kind), ['refused', 'request']);
+  assert.equal(fg2.sent.filter((m) => m.to === 'marco@bluebird.example').length, 1);
+  assert.equal(liveFyi(fx2, 1).length, 1);
+});
+
+test('sweep (email): no undo email once the undo window has ended, nor for an undone change', async () => {
+  const fx = emailFixture();
+  const fg = createFakeGraph({ mailbox: MAILBOX });
+  const r = await sweepAt(fx, fg, 7);
+  assert.deepEqual(r.kept, [1]);
+  assert.deepEqual(r.undoEmailed, []);
+  assert.equal(fg.sent.filter((m) => /Brain updated/.test(m.subject)).length, 0);
+  const fx2 = emailFixture();
+  addLabel(fx2.gh, 1, 'undo');
+  assert.equal(handleUndo(fx2.root, { issue: 1, sender: FLOW, ...opts(fx2) }).status, 'undone');
+  assert.deepEqual((await sweepAt(fx2, createFakeGraph({ mailbox: MAILBOX }), 1)).undoEmailed, []);
+  // The window check itself, with the label still on (as if the kept step had not run yet).
+  const fx3 = emailFixture();
+  const fg3 = createFakeGraph({ mailbox: MAILBOX });
+  assert.ok(fx3.gh.labels(1).includes('undo-window'));
+  assert.deepEqual(await emailUndoNotices(fx3.root, { env: fx3.env, now: daysLater(7.5), fetch: fg3.fetch, sleep: noSleep, log: () => {} }), []);
+  assert.equal(fg3.sent.length, 0);
+});
+
+test('issue comments say how to undo: the undo label in Teams mode, reply UNDO in email mode', () => {
+  const applied = (fx, n) => fx.gh.issue(n).comments.find((c) => c.body.includes('team-brain-applied')).body;
+  const teams = setup();
+  assert.match(applied(teams, 1), /To revert it within the undo window, add the label `undo`\./);
+  addLabel(teams.gh, 2, 'approved');
+  handleApproval(teams.root, { issue: 2, label: 'approved', sender: FLOW, ...opts(teams) });
+  assert.match(applied(teams, 2), /to undo it: add the label `undo`\. No answer means keep\./);
+  const email = setup({ notices: { channel: 'email', mailbox: MAILBOX } });
+  assert.match(applied(email, 1), /To revert it within the undo window, reply UNDO to the team-brain email about it\./);
+  assert.doesNotMatch(applied(email, 1), /add the label/);
+  addLabel(email.gh, 2, 'approved');
+  handleApproval(email.root, { issue: 2, label: 'approved', sender: FLOW, ...opts(email) });
+  assert.match(applied(email, 2), /to undo it: reply UNDO to the team-brain email about it\. No answer means keep\./);
+});
+
+test('sweep (Teams mode): no undo email, no Graph call', async () => {
+  const fx = setup();
+  const calls = [];
+  const fetch = async (u) => { calls.push(String(u)); throw new Error('no network'); };
+  fx.gh.setNow(daysLater(1).toISOString());
+  const r = await sweep(fx.root, { ...opts(fx), env: { ...fx.env, ...MAIL_ENV }, now: daysLater(1), today: daysLater(1).toISOString().slice(0, 10), fetch, log: () => {} });
+  assert.equal(r.undoEmailed, undefined);
+  assert.equal(calls.length, 0);
+  assert.deepEqual(readMarkers(fx.gh.issue(1).comments, 'email-fyi'), []);
 });
 
 test('sweep (email): a failed reminder writes no nudge block, so the next run tries again; a leftover nudge-due is removed', async () => {

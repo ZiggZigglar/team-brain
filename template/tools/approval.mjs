@@ -30,7 +30,7 @@ import { git } from './lib/git.mjs';
 import { formatNote } from './lib/notes.mjs';
 import {
   viewIssue, editLabels, comment, closeIssue, ensureLabels, marker, authorize, refusalText, actorName,
-  logLine, appendLog, isoNoMs, BRANCH_RE, WINDOW_LABEL, retry, emailChampion,
+  logLine, appendLog, isoNoMs, BRANCH_RE, WINDOW_LABEL, retry, emailChampion, undoHow,
 } from './lib/approvals.mjs';
 
 const CHANGE_TYPES = new Set(['add', 'supersede', 'stale']);
@@ -192,7 +192,7 @@ export function handleApproval(root, { issue: n, label, sender, push = false, re
   }
   const days = settings.thresholds.undoWindowDays;
   // The change is already pushed: the gh steps are retried, and the log commit names the sha.
-  retry(() => comment(root, env, n, `${marker('applied', { sha: r.sha, at: isoNoMs(now), note: m.note })}\nApproved and applied to the default branch. You have ${days} days (until ${addDays(today, days)}) to undo it: add the label \`undo\`. No answer means keep.`));
+  retry(() => comment(root, env, n, `${marker('applied', { sha: r.sha, at: isoNoMs(now), note: m.note })}\nApproved and applied to the default branch. You have ${days} days (until ${addDays(today, days)}) to undo it: ${undoHow(settings.notices.channel)}. No answer means keep.`));
   retry(() => editLabels(root, env, issue, { add: [WINDOW_LABEL], remove: ['pending-approval'] }));
   retry(() => closeIssue(root, env, n, 'completed'));
   return { status: 'applied', sha: r.sha };
