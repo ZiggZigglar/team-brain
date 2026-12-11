@@ -100,7 +100,11 @@ After the editor and before anything is kept, a no-AI guard compares the notes b
 after. It fails the night if any fact line vanished (a struck line still counts as present)
 or any note shrank by more than 10 percent in bytes. It also fails if the thresholds in the
 config were changed during the run. On failure the default branch is reset, the night's
-branches are deleted, nothing is pushed and the admin is alerted. Alerts reach the admin as a Teams notice when `TEAMS_WEBHOOK_URL` is set, or as an email in email mode (`notices.channel` is `email`); otherwise as a file in `.editor/alerts/` plus a red run in GitHub Actions. They carry item ids and rule names, never text.
+branches are deleted and nothing is pushed. The admin learns about it from the red run in
+GitHub Actions (GitHub's own failed-run notice); no Teams card or email is sent for a guard
+failure, because notices are sent only after a successful push. Refused and quarantined items
+are different: they reach the admin as a Teams notice when `TEAMS_WEBHOOK_URL` is set, or as an
+email in email mode (`notices.channel` is `email`). Alerts carry item ids and rule names, never text.
 
 ### Wrong or malicious changes that look fine
 
@@ -129,7 +133,7 @@ sets matching folder permissions, but separation there only holds when `sharepoi
   the dock tablet is now bluebird") is not caught. The editor is also told to refuse
   secrets, but it is not a security control.
 - A refused or quarantined item does not turn the nightly run red on its own: the admin
-  hears about it from the Teams alert and the weekly digest. Without Teams, check
+  hears about it from the Teams or email alert and the weekly digest. Without either, check
   `.editor/alerts/` in the brain repo (ids and rule names only). A refused proposal lists its
   source inbox item ids, so you know which item to purge from the inbox repo's history.
 - The instruction rule is a pattern check. Cleverly worded injection may pass it; the

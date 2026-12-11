@@ -262,7 +262,7 @@ export function fyiEmail(c) {
     hello(c.champion),
     P(`For your information: ${c.approved ? 'an approved change' : 'the nightly editor'} ${esc(DONE[c.type] ?? 'changed a fact')} in ${where(c)}. It is already in the brain.`),
     ...changeLines(c),
-    P(`<strong>Reply UNDO within ${esc(days)} days to undo</strong> (as the first word of your reply, keeping the subject line as it is). No reply means the change is kept.`),
+    P(`<strong>Reply UNDO within ${esc(days)} ${Number(days) === 1 ? 'day' : 'days'} to undo</strong> (as the first word of your reply, keeping the subject line as it is). No reply means the change is kept.`),
     LINK(c.issueUrl, `Issue #${c.issue} on GitHub`),
   ];
   return { subject, html: page(parts) };
